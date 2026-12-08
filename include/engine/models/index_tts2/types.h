@@ -146,7 +146,8 @@ struct IndexTTS2GenerationOptions {
     uint32_t seed = 0;
     // Output duration multiplier applied to the S2Mel length-regulator target
     // (matches official IndexTTS2.5 duration_factor): >1 slower, <1 faster.
-    float duration_factor = 1.0F;
+    // Double, like the Python float the reference length formula uses.
+    double duration_factor = 1.0;
 };
 
 struct IndexTTS2Request {

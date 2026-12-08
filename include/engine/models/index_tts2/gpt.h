@@ -7,6 +7,7 @@
 #include "engine/framework/modules/linear_module.h"
 #include "engine/framework/modules/norm_modules.h"
 #include "engine/framework/runtime/kv_cache.h"
+#include "engine/framework/sampling/torch_random.h"
 #include "engine/framework/modules/streaming_conv_modules.h"
 #include "engine/models/index_tts2/assets.h"
 
@@ -142,6 +143,25 @@ struct IndexTTS2GptGenerationRequest {
 // appended by the tokenizer) are dropped before the start/stop pair is
 // re-added around it.
 std::vector<int32_t> align_index_tts2_gpt_text_tokens(const std::vector<int32_t> & text_tokens);
+
+// Next-token scores of one sampling row (vocabulary-sized `logits`, `codes`
+// generated so far), before the cumulative beam score is added. Filtered
+// tokens are -inf. The order of operations follows the reference generate
+// loop selected by `num_beams`.
+std::vector<float> index_tts2_next_token_scores(
+    const std::vector<float> & logits,
+    const std::vector<int32_t> & codes,
+    float repetition_penalty,
+    int top_k,
+    float top_p,
+    float temperature,
+    int num_beams);
+
+// Philox offset blocks one sampling step consumes: one exponential draw over
+// the flattened `num_beams` x mel-vocabulary probabilities.
+uint64_t index_tts2_sampling_step_offset_blocks(
+    int num_beams,
+    const engine::sampling::TorchCudaSamplingPolicy & policy);
 
 std::shared_ptr<const IndexTTS2GptWeights> load_index_tts2_gpt_weights(
     const IndexTTS2Assets & assets,

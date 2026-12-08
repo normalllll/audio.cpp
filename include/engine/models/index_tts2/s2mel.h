@@ -98,6 +98,10 @@ std::shared_ptr<const IndexTTS2S2MelWeights> load_index_tts2_s2mel_weights(
     engine::assets::TensorStorageType conv_storage_type,
     size_t weight_context_bytes);
 
+// Generated mel frames for `content_frames` semantic frames, computed as the
+// reference pipeline does: int(frames * 1.72 * duration_factor) in double precision.
+int64_t index_tts2_target_mel_frames(int64_t content_frames, double duration_factor);
+
 class IndexTTS2S2MelRuntime {
 public:
     IndexTTS2S2MelRuntime(

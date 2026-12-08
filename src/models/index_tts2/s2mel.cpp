@@ -1280,4 +1280,8 @@ IndexTTS2S2MelMel IndexTTS2S2MelRuntime::infer_mel(
     return out;
 }
 
+int64_t index_tts2_target_mel_frames(int64_t content_frames, double duration_factor) {
+    return static_cast<int64_t>(static_cast<double>(content_frames) * 1.72 * duration_factor);
+}
+
 }  // namespace engine::models::index_tts2

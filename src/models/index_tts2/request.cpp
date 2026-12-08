@@ -1,17 +1,49 @@
 #include "engine/models/index_tts2/request.h"
 
 #include "engine/framework/io/text.h"
+#include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <initializer_list>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 
 namespace engine::models::index_tts2 {
 namespace {
+
+// The duration factor feeds a double-precision length formula, so it keeps
+// every digit of the request value.
+std::optional<double> parse_finite_double_option(
+    const std::unordered_map<std::string, std::string> & options,
+    std::initializer_list<std::string_view> keys) {
+    const auto match = runtime::find_option_match(options, keys);
+    if (!match.has_value()) {
+        return std::nullopt;
+    }
+    size_t parsed = 0;
+    double value = 0.0;
+    try {
+        value = std::stod(match->value, &parsed);
+    } catch (const std::invalid_argument &) {
+        parsed = 0;
+    } catch (const std::out_of_range &) {
+        throw runtime::InvalidRequestError(match->key + " is out of range");
+    }
+    if (parsed == 0 || parsed != match->value.size()) {
+        throw runtime::InvalidRequestError(match->key + " must be a float");
+    }
+    if (!std::isfinite(value)) {
+        throw runtime::InvalidRequestError(match->key + " must be a finite float");
+    }
+    return value;
+}
 
 std::vector<float> parse_emotion_vector(const std::string & value) {
     std::string normalized = engine::io::trim_ascii_whitespace(value);
@@ -177,7 +209,7 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
         }
         out.generation.max_mel_tokens = *value;
     }
-    if (const auto value = runtime::parse_finite_float_option(request.options, {"duration_scale", "duration_factor"})) {
+    if (const auto value = parse_finite_double_option(request.options, {"duration_scale", "duration_factor"})) {
         out.generation.duration_factor = *value;
     }
     if (const auto value = runtime::parse_u32_option(request.options, {"seed"})) {
@@ -198,7 +230,7 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
     if (out.generation.num_beams <= 0) {
         throw std::runtime_error("IndexTTS2 num_beams must be positive");
     }
-    if (!(out.generation.duration_factor > 0.0F)) {
+    if (!(out.generation.duration_factor > 0.0)) {
         throw std::runtime_error("IndexTTS2 duration_scale must be positive");
     }
     return out;

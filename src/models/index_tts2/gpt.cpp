@@ -784,36 +784,49 @@ void index_tts2_log_probs(
     int top_k,
     float top_p,
     float temperature,
+    bool beam_search,
     IndexTTS2SamplerWorkspace & workspace) {
     if (!(temperature > 0.0F)) {
         throw std::runtime_error("IndexTTS2 GPT temperature must be positive");
     }
     auto & scores = workspace.scores;
     scores = logits;
-    // The official pipeline applies the repetition penalty to the raw logits
-    // (HF RepetitionPenaltyLogitsProcessor runs before softmax): negative raw
-    // logits are multiplied, positive ones divided. Penalizing log-probs
-    // instead would multiply every seen token (log-probs are all <= 0).
-    apply_repetition_penalty(scores, codes, repetition_penalty, workspace);
+    // The reference single-sequence loop (`_sample`) runs the logits
+    // processors on the raw logits, while the beam loop (`_beam_search`) runs
+    // them on log_softmax(logits). The repetition penalty multiplies negative
+    // and divides positive scores, so the two orders select different tokens.
+    // Temperature, top-k and top-p are shift invariant and give the same
+    // distribution on raw logits and log-probs.
+    if (!beam_search) {
+        apply_repetition_penalty(scores, codes, repetition_penalty, workspace);
+    }
     float max_logit = -std::numeric_limits<float>::infinity();
     for (float score : scores) {
         max_logit = std::max(max_logit, score);
     }
-    float total = 0.0F;
+    // A float running sum loses the many small terms of an 8k vocabulary
+    // against the dominant one; accumulate in double to stay within float
+    // rounding of the reference log_softmax.
+    double total = 0.0;
     for (float score : scores) {
-        total += std::exp(score - max_logit);
+        total += std::exp(static_cast<double>(score) - static_cast<double>(max_logit));
     }
-    if (!(total > 0.0F)) {
+    if (!(total > 0.0)) {
         throw std::runtime_error("IndexTTS2 GPT sampler invalid logit mass");
     }
-    const float log_total = std::log(total);
+    const double log_normalizer = static_cast<double>(max_logit) + std::log(total);
     for (size_t i = 0; i < scores.size(); ++i) {
-        scores[i] = scores[i] - max_logit - log_total;
+        scores[i] = static_cast<float>(static_cast<double>(scores[i]) - log_normalizer);
+    }
+    if (beam_search) {
+        apply_repetition_penalty(scores, codes, repetition_penalty, workspace);
     }
     for (float & score : scores) {
         score /= temperature;
     }
-    const size_t min_tokens_to_keep = 2;
+    // Top-k/top-p keep one token for a single sequence and 1 + (EOS count)
+    // tokens for beam sampling.
+    const size_t min_tokens_to_keep = beam_search ? 2 : 1;
     auto & finite_indices = workspace.finite_score_indices;
     finite_indices.clear();
     if (top_k > 0 && static_cast<size_t>(top_k) < scores.size()) {
@@ -848,7 +861,7 @@ void index_tts2_log_probs(
         auto & sorted = workspace.top_p_items;
         sorted.clear();
         sorted.reserve(finite_indices.size());
-        float total = 0.0F;
+        double total = 0.0;
         float max_score = -std::numeric_limits<float>::infinity();
         for (const size_t i : finite_indices) {
             max_score = std::max(max_score, scores[i]);
@@ -858,7 +871,7 @@ void index_tts2_log_probs(
             sorted.push_back({i, scores[i], weight});
             total += weight;
         }
-        if (!(total > 0.0F)) {
+        if (!(total > 0.0)) {
             throw std::runtime_error("IndexTTS2 GPT sampler invalid top-p mass");
         }
         std::sort(sorted.begin(), sorted.end(), [](const TopPItem & lhs, const TopPItem & rhs) {
@@ -867,8 +880,8 @@ void index_tts2_log_probs(
             }
             return lhs.score < rhs.score;
         });
-        float cumulative = 0.0F;
-        const float remove_mass = 1.0F - top_p;
+        double cumulative = 0.0;
+        const double remove_mass = static_cast<double>(1.0F - top_p);
         const size_t keep_from = sorted.size() > min_tokens_to_keep ? sorted.size() - min_tokens_to_keep : 0;
         finite_indices.clear();
         for (size_t i = 0; i < sorted.size(); ++i) {
@@ -934,6 +947,27 @@ void sample_index_tts2_indices(
 }
 
 }  // namespace
+
+std::vector<float> index_tts2_next_token_scores(
+    const std::vector<float> & logits,
+    const std::vector<int32_t> & codes,
+    float repetition_penalty,
+    int top_k,
+    float top_p,
+    float temperature,
+    int num_beams) {
+    IndexTTS2SamplerWorkspace workspace;
+    index_tts2_log_probs(logits, codes, repetition_penalty, top_k, top_p, temperature, num_beams > 1, workspace);
+    return workspace.scores;
+}
+
+uint64_t index_tts2_sampling_step_offset_blocks(
+    int num_beams,
+    const engine::sampling::TorchCudaSamplingPolicy & policy) {
+    return engine::sampling::torch_cuda_tensor_iterator_offset_blocks(
+        static_cast<uint64_t>(std::max(1, num_beams)) * static_cast<uint64_t>(kMelCodes),
+        policy);
+}
 
 std::shared_ptr<const IndexTTS2GptWeights> load_index_tts2_gpt_weights(
     const IndexTTS2Assets & assets,
@@ -2442,6 +2476,7 @@ IndexTTS2GptGeneration IndexTTS2GptRuntime::generate_speech(const IndexTTS2GptGe
                 request.top_k,
                 request.top_p,
                 request.temperature,
+                beam_count > 1,
                 sampler_workspace);
             const size_t beam_offset = beam_index * static_cast<size_t>(kMelCodes);
             for (const size_t token : sampler_workspace.finite_score_indices) {
@@ -2452,9 +2487,7 @@ IndexTTS2GptGeneration IndexTTS2GptRuntime::generate_speech(const IndexTTS2GptGe
         const size_t flat_score_count = beams.size() * static_cast<size_t>(kMelCodes);
         const size_t keep = std::min<size_t>(static_cast<size_t>(2 * beam_count), flat_score_count);
         if (request.do_sample) {
-            rng_offset_blocks += engine::sampling::torch_cuda_tensor_iterator_offset_blocks(
-                static_cast<uint64_t>(flat_score_count),
-                sampling_policy);
+            rng_offset_blocks += index_tts2_sampling_step_offset_blocks(beam_count, sampling_policy);
             sample_index_tts2_indices(
                 sampler_workspace.sample_scores,
                 flat_score_count,
