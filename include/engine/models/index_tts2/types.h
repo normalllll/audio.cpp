@@ -27,6 +27,10 @@ inline IndexTTS2Variant index_tts2_variant_from_version(std::string_view version
 // one extra unused row.
 constexpr int64_t kIndexTTS2LangEmbeddingRows = 107;
 
+// Shape of the v2.5 GPT conditioning prefix that precedes the text embeddings.
+constexpr int64_t kIndexTTS2ConditionPrefixTokens = 3;
+constexpr int64_t kIndexTTS2ConditionPrefixDim = 1280;
+
 struct IndexTTS2GptConfig {
     int64_t model_dim = 1280;
     int64_t max_mel_tokens = 1815;
@@ -157,6 +161,10 @@ struct IndexTTS2Request {
     // Text language hint (v2.5 only); empty means auto (zh when the text
     // contains Han characters, otherwise en).
     std::string language;
+    // v2.5 only: row-major replacement for the whole GPT conditioning prefix,
+    // read from gpt_condition_file. Empty builds the prefix from the speaker
+    // reference and the emotion controls.
+    std::vector<float> gpt_condition;
     float emotion_alpha = 1.0F;
     std::optional<std::vector<float>> emotion_vector = std::nullopt;
     bool use_emotion_text = false;

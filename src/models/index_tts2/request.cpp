@@ -1,5 +1,6 @@
 #include "engine/models/index_tts2/request.h"
 
+#include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/io/text.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/options.h"
@@ -74,6 +75,19 @@ std::vector<float> parse_emotion_vector(const std::string & value) {
     return values;
 }
 
+std::vector<float> read_gpt_condition(const std::string & value) {
+    const auto source = engine::assets::open_tensor_source(std::filesystem::u8path(value));
+    if (!source->has_tensor("cond")) {
+        throw runtime::InvalidRequestError("IndexTTS2 gpt_condition_file has no tensor named cond: " + value);
+    }
+    const std::vector<int64_t> expected = {kIndexTTS2ConditionPrefixTokens, kIndexTTS2ConditionPrefixDim};
+    if (source->require_metadata("cond").shape != expected) {
+        throw runtime::InvalidRequestError(
+            "IndexTTS2 gpt_condition_file tensor cond must have shape [3, 1280]: " + value);
+    }
+    return source->require_f32("cond", expected);
+}
+
 const runtime::AudioBuffer * speaker_audio_from_request(const runtime::TaskRequest & request) {
     if (request.voice.has_value() &&
         request.voice->speaker.has_value() &&
@@ -121,6 +135,11 @@ IndexTTS2Request parse_index_tts2_request(const runtime::TaskRequest & request) 
     }
     if (const auto value = runtime::find_option(request.options, {"language"})) {
         out.language = normalize_index_tts2_language(*value);
+    }
+    if (const auto value = runtime::find_option(request.options, {"gpt_condition_file"})) {
+        if (!value->empty()) {
+            out.gpt_condition = read_gpt_condition(*value);
+        }
     }
 
     if (const auto value = runtime::parse_finite_float_option(request.options, {"emotion_alpha"})) {

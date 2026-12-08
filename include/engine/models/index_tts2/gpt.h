@@ -124,6 +124,9 @@ struct IndexTTS2GptGenerationRequest {
     std::vector<float> speaker_style;
     // v2.5: row of the GPT lang_embedding table added to every text embedding.
     int32_t lang_id = 0;
+    // v2.5: when set, replaces the whole conditioning prefix (row-major
+    // [3, 1280]); speaker_style and the emotion inputs are then unused.
+    std::vector<float> condition_prefix;
     std::vector<float> emotion_semantic;
     int64_t emotion_frames = 0;
     std::vector<float> emotion_vector;
@@ -187,7 +190,11 @@ public:
 
     void prepare_speaker_conditioning(int64_t frames);
     void prepare_emotion_conditioning(int64_t frames);
-    void prepare_generation(int64_t text_tokens, int64_t max_mel_tokens, int64_t num_beams);
+    void prepare_generation(
+        int64_t text_tokens,
+        int64_t max_mel_tokens,
+        int64_t num_beams,
+        bool external_condition = false);
     IndexTTS2GptLatent speaker_conditioning(const std::vector<float> & semantic_btc, int64_t frames);
     IndexTTS2GptLatent emotion_conditioning(const std::vector<float> & semantic_btc, int64_t frames);
     std::vector<float> project_emotion_vector(const IndexTTS2GptLatent & emotion_conditioning);

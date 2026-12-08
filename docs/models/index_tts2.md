@@ -251,6 +251,11 @@ or commercial use.
 | `seed` | integer >= 0 | random | Sampling seed; omitted chooses a random seed. |
 | `text_chunk_size` | integer | not set | Optional framework long-form text chunk size; omitted keeps the full input together. Must be positive. |
 | `text_chunk_mode` | `default`, `tag_aware`, `japanese`, `endline` | `default` | Framework text chunking mode. |
+| `gpt_condition_file` | safetensors path | not set | Replaces the GPT conditioning prefix with the tensor `cond` (F32, `[3, 1280]`), as produced by training the condition tokens against a frozen GPT. |
+
+With `gpt_condition_file`, the GPT no longer sees the speaker reference or any
+emotion control; the reference audio still sets the S2Mel prompt and style, so
+`--voice-ref` stays required.
 
 ### IndexTTS2.5 Session Options (use with `--session-option`)
 

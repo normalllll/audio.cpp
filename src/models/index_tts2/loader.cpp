@@ -63,6 +63,8 @@ runtime::ModelCliInterface cli(const IndexTTS2Assets & assets) {
         out.request_options.push_back({"text_normalization", "bool", "Normalize target text before language case and pronunciation processing.", false, "true"});
         out.request_options.push_back(
             {"language", "auto|zh|en|ja|es|ar|...", "Text language hint; auto infers zh when the text contains Han characters, otherwise en."});
+        out.request_options.push_back(
+            {"gpt_condition_file", "path", "Safetensors tensor cond [3, 1280] that replaces the GPT conditioning prefix."});
     }
     out.session_options = {
         {"index_tts2.weight_type", "native|f32|f16|bf16|q8_0", "Matmul weight storage type."},

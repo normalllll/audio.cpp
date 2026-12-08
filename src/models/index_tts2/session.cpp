@@ -378,6 +378,8 @@ void IndexTTS2Session::prepare(const runtime::SessionPreparationRequest & reques
             text_chunk_tokens,
             language,
             text_normalization);
+        const bool external_condition = is_v2_5_variant(*assets_) &&
+            !runtime::find_option(request.options, {"gpt_condition_file"}).value_or("").empty();
         for (const auto & segment : text_encoding.segment_token_ids) {
             const int64_t gpt_text_tokens = is_v2_5_variant(*assets_)
                 ? static_cast<int64_t>(align_index_tts2_gpt_text_tokens(segment).size())
@@ -385,7 +387,8 @@ void IndexTTS2Session::prepare(const runtime::SessionPreparationRequest & reques
             gpt_->prepare_generation(
                 gpt_text_tokens,
                 generation.max_mel_tokens,
-                generation.num_beams);
+                generation.num_beams,
+                external_condition);
         }
     }
     mark_prepared();
@@ -640,6 +643,7 @@ runtime::AudioBuffer IndexTTS2Session::synthesize_segment(
     const SpeakerState & speaker,
     const EmotionState & emotion,
     const std::vector<float> & emotion_vector,
+    const std::vector<float> & gpt_condition,
     const IndexTTS2GenerationOptions & options,
     uint32_t segment_seed) {
     const bool v2_5 = is_v2_5_variant(*assets_);
@@ -648,6 +652,7 @@ runtime::AudioBuffer IndexTTS2Session::synthesize_segment(
     if (v2_5) {
         generation.speaker_style = speaker.style.values;
         generation.lang_id = lang_id;
+        generation.condition_prefix = gpt_condition;
     } else {
         generation.speaker_semantic = speaker.semantic.values;
         generation.speaker_frames = speaker.semantic.frames;
@@ -760,6 +765,9 @@ runtime::TaskResult IndexTTS2Session::synthesize(const runtime::TaskRequest & re
     if (!parsed.speaker_audio.has_value()) {
         throw std::runtime_error("IndexTTS2 request requires speaker audio");
     }
+    if (!parsed.gpt_condition.empty() && !is_v2_5_variant(*assets_)) {
+        throw std::runtime_error("IndexTTS2 gpt_condition_file is only supported by IndexTTS2.5");
+    }
     const runtime::AudioBuffer * emotion_audio = parsed.emotion_audio.has_value()
         ? &*parsed.emotion_audio
         : &*parsed.speaker_audio;
@@ -809,6 +817,7 @@ runtime::TaskResult IndexTTS2Session::synthesize(const runtime::TaskRequest & re
             speaker,
             emotion,
             emotion_vector,
+            parsed.gpt_condition,
             parsed.generation,
             parsed.generation.seed + static_cast<uint32_t>(i));
         runtime::AudioBuffer chunk;

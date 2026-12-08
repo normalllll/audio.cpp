@@ -53,7 +53,7 @@ constexpr int64_t kV2TextTokens = 12001;
 // v2.5 spk_cond_mode="campplus": the projected 192-dim CAMPPlus embedding
 // forms a single speaker token, followed by two all-zero tokens.
 constexpr int64_t kCampplusStyleDim = 192;
-constexpr int64_t kV2_5ConditionTokens = 3;
+constexpr int64_t kV2_5ConditionTokens = kIndexTTS2ConditionPrefixTokens;
 constexpr int32_t kStartTextToken = 0;
 constexpr int32_t kStopTextToken = 1;
 constexpr int32_t kStartMelToken = 8192;
@@ -1389,11 +1389,13 @@ public:
         std::shared_ptr<const IndexTTS2GptWeights> weights,
         int64_t text_tokens,
         bool campplus_conditioning,
+        bool external_condition,
         int64_t text_vocab,
         size_t graph_arena_bytes)
         : execution_(execution),
           weights_(std::move(weights)),
           campplus_conditioning_(campplus_conditioning),
+          external_condition_(external_condition),
           condition_tokens_(campplus_conditioning ? kV2_5ConditionTokens : kV2ConditionTokens),
           text_vocab_(text_vocab),
           text_tokens_(text_tokens),
@@ -1429,12 +1431,14 @@ public:
             execution_.backend_type()};
         core::TensorValue conds;
         if (campplus_conditioning_) {
+            lang_id_ = ggml_new_tensor_1d(input_ctx_.get(), GGML_TYPE_I32, 1);
+            ggml_set_input(lang_id_);
+        }
+        if (builds_condition()) {
             style_ = core::make_tensor(input_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, kCampplusStyleDim})).tensor;
             emo_vec_ = core::make_tensor(input_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, kModelDim})).tensor;
-            lang_id_ = ggml_new_tensor_1d(input_ctx_.get(), GGML_TYPE_I32, 1);
             ggml_set_input(style_);
             ggml_set_input(emo_vec_);
-            ggml_set_input(lang_id_);
         } else {
             conds_ = core::make_tensor(input_ctx, GGML_TYPE_F32, core::TensorShape::from_dims({1, condition_tokens_, kModelDim})).tensor;
             ggml_set_input(conds_);
@@ -1448,7 +1452,7 @@ public:
         auto text = modules::EmbeddingModule({text_vocab_, kModelDim}).build(ctx, text_ids, weights_->text_embedding);
         auto text_pos = modules::SliceModule({0, 0, text_steps_}).build(ctx, weights_->text_pos_embedding);
         text = modules::AddModule{}.build(ctx, text, text_pos);
-        if (campplus_conditioning_) {
+        if (builds_condition()) {
             // v2.5 campplus conditioning prefix (model_v2.py inference_speech):
             // conds = [spk_emb_proj(style) + emo_vec, zeros, zeros].
             auto style = core::wrap_tensor(style_, core::TensorShape::from_dims({1, kCampplusStyleDim}), GGML_TYPE_F32);
@@ -1460,6 +1464,8 @@ public:
             auto zero_token = modules::RepeatModule({core::TensorShape::from_dims({1, condition_tokens_ - 1, kModelDim})})
                                   .build(ctx, scale(ctx, conds, 0.0F));
             conds = modules::ConcatModule({1}).build(ctx, conds, zero_token);
+        }
+        if (campplus_conditioning_) {
             auto lang_id = core::wrap_tensor(lang_id_, core::TensorShape::from_dims({1}), GGML_TYPE_I32);
             auto lang = modules::EmbeddingModule({kIndexTTS2LangEmbeddingRows, kModelDim}).build(ctx, lang_id, weights_->lang_embedding);
             text = modules::AddModule{}.build(ctx, text, modules::RepeatModule({text.shape}).build(ctx, lang));
@@ -1524,17 +1530,22 @@ public:
         clear_graph();
     }
 
-    bool matches(int64_t text_tokens) const noexcept {
-        return text_tokens_ == text_tokens;
+    bool matches(int64_t text_tokens, bool external_condition) const noexcept {
+        return text_tokens_ == text_tokens && external_condition_ == external_condition;
     }
 
     int64_t prompt_steps() const noexcept {
         return prompt_steps_;
     }
 
-    GptPrefillOutput run(const std::vector<float> & conds, const std::vector<int32_t> & text_tokens) {
-        if (campplus_conditioning_) {
-            throw std::runtime_error("IndexTTS2 GPT prefill conds input requires the v2 speaker-conditioning mode");
+    // Runs with a caller-built prefix: always for v2, and for v2.5 with an
+    // external condition. lang_id is only used by v2.5.
+    GptPrefillOutput run(
+        const std::vector<float> & conds,
+        int32_t lang_id,
+        const std::vector<int32_t> & text_tokens) {
+        if (builds_condition()) {
+            throw std::runtime_error("IndexTTS2 GPT prefill graph builds its own conditioning prefix");
         }
         if (static_cast<int64_t>(conds.size()) != condition_tokens_ * kModelDim ||
             static_cast<int64_t>(text_tokens.size()) != text_tokens_) {
@@ -1542,6 +1553,9 @@ public:
         }
         auto timing_start = Clock::now();
         ggml_backend_tensor_set(conds_, conds.data(), 0, conds.size() * sizeof(float));
+        if (campplus_conditioning_) {
+            set_lang_id(lang_id);
+        }
         return run_with_text_tokens(text_tokens, timing_start);
     }
 
@@ -1550,7 +1564,7 @@ public:
         const std::vector<float> & emotion_vector,
         int32_t lang_id,
         const std::vector<int32_t> & text_tokens) {
-        if (!campplus_conditioning_) {
+        if (!builds_condition()) {
             throw std::runtime_error("IndexTTS2 GPT prefill style/lang inputs require the v2.5 campplus speaker-conditioning mode");
         }
         if (static_cast<int64_t>(speaker_style.size()) != kCampplusStyleDim ||
@@ -1558,17 +1572,25 @@ public:
             static_cast<int64_t>(text_tokens.size()) != text_tokens_) {
             throw std::runtime_error("IndexTTS2 GPT prefill input shape mismatch");
         }
-        if (lang_id < 0 || lang_id >= kIndexTTS2LangEmbeddingRows) {
-            throw std::runtime_error("IndexTTS2 GPT prefill lang id is out of range");
-        }
         auto timing_start = Clock::now();
         ggml_backend_tensor_set(style_, speaker_style.data(), 0, speaker_style.size() * sizeof(float));
         ggml_backend_tensor_set(emo_vec_, emotion_vector.data(), 0, emotion_vector.size() * sizeof(float));
-        ggml_backend_tensor_set(lang_id_, &lang_id, 0, sizeof(int32_t));
+        set_lang_id(lang_id);
         return run_with_text_tokens(text_tokens, timing_start);
     }
 
 private:
+    bool builds_condition() const noexcept {
+        return campplus_conditioning_ && !external_condition_;
+    }
+
+    void set_lang_id(int32_t lang_id) {
+        if (lang_id < 0 || lang_id >= kIndexTTS2LangEmbeddingRows) {
+            throw std::runtime_error("IndexTTS2 GPT prefill lang id is out of range");
+        }
+        ggml_backend_tensor_set(lang_id_, &lang_id, 0, sizeof(int32_t));
+    }
+
     GptPrefillOutput run_with_text_tokens(const std::vector<int32_t> & text_tokens, Clock::time_point timing_start) {
         std::vector<int32_t> ids;
         ids.reserve(static_cast<size_t>(text_steps_));
@@ -1626,6 +1648,7 @@ private:
     core::ExecutionContext & execution_;
     std::shared_ptr<const IndexTTS2GptWeights> weights_;
     bool campplus_conditioning_ = false;
+    bool external_condition_ = false;
     int64_t condition_tokens_ = kV2ConditionTokens;
     int64_t text_vocab_ = 0;
     int64_t text_tokens_ = 0;
@@ -2250,7 +2273,11 @@ IndexTTS2GptLatent IndexTTS2GptRuntime::emotion_conditioning(const std::vector<f
     return emotion_conditioning_graph_->run(semantic_btc);
 }
 
-void IndexTTS2GptRuntime::prepare_generation(int64_t text_tokens, int64_t max_mel_tokens, int64_t num_beams) {
+void IndexTTS2GptRuntime::prepare_generation(
+    int64_t text_tokens,
+    int64_t max_mel_tokens,
+    int64_t num_beams,
+    bool external_condition) {
     if (execution_ == nullptr) {
         throw std::runtime_error("IndexTTS2 GPT runtime execution context is missing");
     }
@@ -2262,13 +2289,14 @@ void IndexTTS2GptRuntime::prepare_generation(int64_t text_tokens, int64_t max_me
     if (num_beams != 1) {
         debug::trace_log_scalar("index_tts2.gpt.generation.num_beams", num_beams);
     }
-    if (prefill_graph_ == nullptr || !prefill_graph_->matches(text_tokens)) {
+    if (prefill_graph_ == nullptr || !prefill_graph_->matches(text_tokens, external_condition)) {
         prefill_graph_.reset();
         prefill_graph_ = std::make_unique<PrefillGraph>(
             *execution_,
             weights_,
             text_tokens,
             campplus_conditioning,
+            external_condition,
             gpt_text_vocab_size(assets_->config),
             graph_arena_bytes_);
     }
@@ -2313,6 +2341,12 @@ std::vector<float> IndexTTS2GptRuntime::merge_emotion_vector(
 IndexTTS2GptGeneration IndexTTS2GptRuntime::generate_speech(const IndexTTS2GptGenerationRequest & request) {
     const bool campplus_conditioning =
         index_tts2_variant_from_version(assets_->config.version) == IndexTTS2Variant::kV2_5;
+    const bool external_condition = !request.condition_prefix.empty();
+    if (external_condition &&
+        (!campplus_conditioning || static_cast<int64_t>(request.condition_prefix.size()) !=
+            kIndexTTS2ConditionPrefixTokens * kModelDim)) {
+        throw std::runtime_error("IndexTTS2 GPT condition prefix requires v2.5 and shape [3, 1280]");
+    }
     std::vector<int32_t> text_tokens = request.text_tokens;
     IndexTTS2GptLatent speech_conditioning;
     if (campplus_conditioning) {
@@ -2320,7 +2354,7 @@ IndexTTS2GptGeneration IndexTTS2GptRuntime::generate_speech(const IndexTTS2GptGe
         // filtering in the official prepare_gpt_inputs); the speaker token is
         // built inside the prefill graph from the CAMPPlus style embedding.
         text_tokens = align_index_tts2_gpt_text_tokens(request.text_tokens);
-        if (static_cast<int64_t>(request.speaker_style.size()) != kCampplusStyleDim) {
+        if (!external_condition && static_cast<int64_t>(request.speaker_style.size()) != kCampplusStyleDim) {
             throw std::runtime_error("IndexTTS2 GPT generation speaker style shape mismatch");
         }
         if (request.lang_id < 0 || request.lang_id >= kIndexTTS2LangEmbeddingRows) {
@@ -2334,19 +2368,24 @@ IndexTTS2GptGeneration IndexTTS2GptRuntime::generate_speech(const IndexTTS2GptGe
         speech_conditioning = speaker_conditioning(request.speaker_semantic, request.speaker_frames);
     }
     std::vector<float> emotion_vector = request.emotion_vector;
-    if (emotion_vector.empty()) {
-        prepare_emotion_conditioning(request.emotion_frames);
-        emotion_vector = project_emotion_vector(emotion_conditioning(request.emotion_semantic, request.emotion_frames));
-    }
-    if (static_cast<int64_t>(emotion_vector.size()) != kModelDim) {
-        throw std::runtime_error("IndexTTS2 GPT generation emotion vector shape mismatch");
+    if (!external_condition) {
+        if (emotion_vector.empty()) {
+            prepare_emotion_conditioning(request.emotion_frames);
+            emotion_vector = project_emotion_vector(emotion_conditioning(request.emotion_semantic, request.emotion_frames));
+        }
+        if (static_cast<int64_t>(emotion_vector.size()) != kModelDim) {
+            throw std::runtime_error("IndexTTS2 GPT generation emotion vector shape mismatch");
+        }
     }
     prepare_generation(
         static_cast<int64_t>(text_tokens.size()),
         request.max_mel_tokens,
-        request.num_beams);
+        request.num_beams,
+        external_condition);
     GptPrefillOutput prefill;
-    if (campplus_conditioning) {
+    if (external_condition) {
+        prefill = prefill_graph_->run(request.condition_prefix, request.lang_id, text_tokens);
+    } else if (campplus_conditioning) {
         prefill = prefill_graph_->run(request.speaker_style, emotion_vector, request.lang_id, text_tokens);
     } else {
         std::vector<float> conds(static_cast<size_t>(kV2ConditionTokens * kModelDim), 0.0F);
@@ -2360,7 +2399,7 @@ IndexTTS2GptGeneration IndexTTS2GptRuntime::generate_speech(const IndexTTS2GptGe
         const auto & speed = weights_->speed_embedding_values;
         std::copy_n(speed.data() + static_cast<std::ptrdiff_t>(kModelDim), static_cast<size_t>(kModelDim), conds.data() + static_cast<std::ptrdiff_t>(32 * kModelDim));
         std::copy_n(speed.data(), static_cast<size_t>(kModelDim), conds.data() + static_cast<std::ptrdiff_t>(33 * kModelDim));
-        prefill = prefill_graph_->run(conds, request.text_tokens);
+        prefill = prefill_graph_->run(conds, 0, request.text_tokens);
     }
     const auto sampling_policy = engine::sampling::resolve_torch_cuda_sampling_policy(
         execution_->backend_type(),
