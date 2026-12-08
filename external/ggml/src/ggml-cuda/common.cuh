@@ -29,6 +29,8 @@
 #include <cassert>
 #include <cfloat>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -194,6 +196,13 @@ void ggml_cuda_error(const char * stmt, const char * func, const char * file, in
 #endif // CUDART_VERSION >= 12000
 
 #define CUBLAS_CHECK(err) CUDA_CHECK_GEN(err, CUBLAS_STATUS_SUCCESS, cublas_get_error_str)
+
+// ggml selects the cuBLAS math mode itself, and cuBLAS reads its environment only once.
+// Reading the override here keeps FP32 GEMMs exact even when a host sets it at startup.
+static inline bool ggml_cuda_tf32_disabled() {
+    const char * value = getenv("NVIDIA_TF32_OVERRIDE");
+    return value != nullptr && strcmp(value, "0") == 0;
+}
 
 #if defined(GGML_USE_HIP) && defined(GGML_HIP_USE_HIPBLASLT)
     static const char * hipblaslt_get_error_str(const hipblasStatus_t err) {
@@ -1502,7 +1511,8 @@ struct ggml_backend_cuda_context {
         if (cublas_handles[device] == nullptr) {
             ggml_cuda_set_device(device);
             CUBLAS_CHECK(cublasCreate(&cublas_handles[device]));
-            CUBLAS_CHECK(cublasSetMathMode(cublas_handles[device], CUBLAS_TF32_TENSOR_OP_MATH));
+            CUBLAS_CHECK(cublasSetMathMode(cublas_handles[device],
+                ggml_cuda_tf32_disabled() ? CUBLAS_DEFAULT_MATH : CUBLAS_TF32_TENSOR_OP_MATH));
         }
         return cublas_handles[device];
     }
