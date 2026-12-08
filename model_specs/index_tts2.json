@@ -34,6 +34,12 @@
         "required": false
       },
       {
+        "name": "gpt_condition_file",
+        "type": "path",
+        "description": "IndexTTS2.5 safetensors tensor cond [3, 1280] that replaces the GPT conditioning prefix.",
+        "required": false
+      },
+      {
         "name": "emotion_alpha",
         "type": "float",
         "description": "Emotion conditioning blend strength.",

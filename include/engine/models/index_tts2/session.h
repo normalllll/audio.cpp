@@ -83,6 +83,7 @@ private:
         const SpeakerState & speaker,
         const EmotionState & emotion,
         const std::vector<float> & emotion_vector,
+        const std::vector<float> & gpt_condition,
         const IndexTTS2GenerationOptions & options,
         uint32_t segment_seed);
 
