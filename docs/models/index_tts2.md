@@ -105,6 +105,8 @@ A streaming session emits each completed text segment immediately, including the
 |---|---|---:|---|
 | `index_tts2.weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | not set | Matmul weight storage type. |
 | `index_tts2.conv_weight_type` | `native`, `f32`, `f16` | `native` | Convolution weight storage type. |
+| `index_tts2.s2mel_lora` | safetensors path | not set | LoRA for the S2Mel diffusion transformer; see below. |
+| `index_tts2.s2mel_lora_scale` | float | `1` | Multiplier for the adapter's alpha/r scaling. |
 | `index_tts2.mem_saver` | bool | `false` | Release staged reference and conditioning graphs after request phases. |
 | `index_tts2.speaker_cache_slots` | integer slots | `1` | Prepared speaker-reference cache slots; set `0` to disable reuse. |
 | `index_tts2.emotion_cache_slots` | integer slots | `1` | Prepared emotion-reference cache slots; set `0` to disable reuse. |
@@ -263,6 +265,8 @@ emotion control; the reference audio still sets the S2Mel prompt and style, so
 |---|---|---:|---|
 | `index_tts2.weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | not set | Matmul weight storage type. |
 | `index_tts2.conv_weight_type` | `native`, `f32`, `f16` | `native` | Convolution weight storage type. |
+| `index_tts2.s2mel_lora` | safetensors path | not set | LoRA for the S2Mel diffusion transformer; see below. |
+| `index_tts2.s2mel_lora_scale` | float | `1` | Multiplier for the adapter's alpha/r scaling. |
 | `index_tts2.mem_saver` | bool | `false` | Release staged reference and conditioning graphs after request phases. |
 | `index_tts2.speaker_cache_slots` | integer slots | `1` | Prepared speaker-reference cache slots; set `0` to disable reuse. |
 | `index_tts2.emotion_cache_slots` | integer slots | `1` | Prepared emotion-reference cache slots; set `0` to disable reuse. |
@@ -274,6 +278,16 @@ emotion control; the reference audio still sets the S2Mel prompt and style, so
 | `index_tts2.emotion_text_decode_graph_arena_mb` | MB | `512` | Emotion-text cached-step graph arena size. |
 | `index_tts2.weight_context_mb` | MB | `32` | Shared ggml weight metadata context size. |
 | `index_tts2.emotion_text_max_tokens` | tokens | `256` | Maximum generated tokens for emotion-text classification; old name `index_tts2.emotion_text_max_new_tokens` is still accepted. |
+
+## S2Mel LoRA
+
+`index_tts2.s2mel_lora` takes one safetensors file holding
+`estimator.transformer.layers.N.<linear>.lora_A` and `.lora_B` factors for the
+linear layers of the S2Mel diffusion transformer, with the strings `r` and
+`alpha` in the file metadata. The factors are merged into the packaged weights
+while the session loads, before they are converted to `index_tts2.weight_type`,
+with the coefficient `alpha / r * index_tts2.s2mel_lora_scale`. The GPT and the
+vocoder are unchanged.
 
 ## Converting IndexTTS2.5 From Upstream Weights
 

@@ -194,6 +194,19 @@
     ],
     "session": [
       {
+        "name": "s2mel_lora",
+        "type": "path",
+        "description": "LoRA safetensors for the S2Mel diffusion transformer, with r and alpha in its metadata.",
+        "required": false
+      },
+      {
+        "name": "s2mel_lora_scale",
+        "type": "float",
+        "description": "Multiplier for the adapter's alpha/r scaling; default 1.",
+        "required": false,
+        "default": 1.0
+      },
+      {
         "name": "weight_type",
         "type": "enum",
         "description": "Weight storage type; defaults to native.",

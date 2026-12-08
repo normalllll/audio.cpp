@@ -29,11 +29,22 @@ constexpr int64_t kEmotionCount = 8;
 constexpr int64_t kDiffusionSteps = 25;
 constexpr float kInferenceCfgRate = 0.7F;
 
-std::shared_ptr<const IndexTTS2Assets> require_assets(std::shared_ptr<const IndexTTS2Assets> assets) {
+std::shared_ptr<const IndexTTS2Assets> require_assets(
+    std::shared_ptr<const IndexTTS2Assets> assets,
+    const runtime::SessionOptions & options) {
     if (assets == nullptr) {
         throw std::runtime_error("IndexTTS2 session requires assets");
     }
-    return assets;
+    const auto path = runtime::find_option(options.options, {"index_tts2.s2mel_lora"});
+    if (!path.has_value() || path->empty()) {
+        return assets;
+    }
+    auto adapted = std::make_shared<IndexTTS2Assets>(*assets);
+    adapted->s2mel_weights = apply_index_tts2_s2mel_lora(
+        assets->s2mel_weights,
+        std::filesystem::u8path(*path),
+        runtime::parse_finite_float_option(options.options, {"index_tts2.s2mel_lora_scale"}).value_or(1.0F));
+    return adapted;
 }
 
 bool is_v2_5_variant(const IndexTTS2Assets & assets) {
@@ -202,7 +213,7 @@ IndexTTS2Session::IndexTTS2Session(
     std::shared_ptr<const IndexTTS2Assets> assets)
     : RuntimeSessionBase(options),
       task_(task),
-      assets_(require_assets(std::move(assets))),
+      assets_(require_assets(std::move(assets), this->options())),
       tokenizer_(assets_),
       speaker_cache_(resolve_cache_slots(this->options(), {"index_tts2.speaker_cache_slots"}, "index_tts2.speaker_cache_slots")),
       emotion_cache_(resolve_cache_slots(this->options(), {"index_tts2.emotion_cache_slots"}, "index_tts2.emotion_cache_slots")),
@@ -256,6 +267,8 @@ IndexTTS2Session::IndexTTS2Session(
             key != "index_tts2.weight_type" &&
             key != "index_tts2.conv_weight_type" &&
             key != "index_tts2.mem_saver" &&
+            key != "index_tts2.s2mel_lora" &&
+            key != "index_tts2.s2mel_lora_scale" &&
             key != "index_tts2.speaker_cache_slots" &&
             key != "index_tts2.emotion_cache_slots" &&
             key != "index_tts2.emotion_text_cache_slots" &&

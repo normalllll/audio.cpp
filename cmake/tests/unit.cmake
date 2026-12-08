@@ -217,6 +217,11 @@ if (index_tts2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(index_tts2_request_test tests/index_tts2/request_test.cpp)
 endif()
 
+# S2Mel LoRA binding and scaling (IndexTTS2)
+if (index_tts2 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(index_tts2_s2mel_lora_test tests/index_tts2/s2mel_lora_test.cpp)
+endif()
+
 # GPT beam sampling scores, sampling RNG offsets and S2Mel target length (IndexTTS2)
 if (index_tts2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(index_tts2_sampling_parity_test tests/index_tts2/sampling_parity_test.cpp)

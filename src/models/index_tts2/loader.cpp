@@ -69,6 +69,8 @@ runtime::ModelCliInterface cli(const IndexTTS2Assets & assets) {
     out.session_options = {
         {"index_tts2.weight_type", "native|f32|f16|bf16|q8_0", "Matmul weight storage type."},
         {"index_tts2.conv_weight_type", "native|f32|f16", "Convolution weight storage type.", false, "native"},
+        {"index_tts2.s2mel_lora", "path", "LoRA safetensors for the S2Mel diffusion transformer."},
+        {"index_tts2.s2mel_lora_scale", "float", "Multiplier for the adapter's alpha/r scaling.", false, "1"},
         {"index_tts2.gpt_graph_arena_mb", "n", "GPT graph arena size.", false, "32", "1"},
         {"index_tts2.s2mel_graph_arena_mb", "n", "S2Mel graph arena size.", false, "32", "1"},
         {"index_tts2.reference_graph_arena_mb", "n", "Reference encoder and codec graph arena size.", false, "512", "1"},

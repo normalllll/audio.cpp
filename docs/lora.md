@@ -19,6 +19,7 @@ automatically compatible.
 | Irodori-TTS | `irodori_tts` | `irodori_tts.lora`, `irodori_tts.lora_scale` | PEFT DiT adapters with saved duration-predictor weights, for the matching v4 Small or v4 Large checkpoint. DACVAE is unchanged. |
 | OuteTTS | `outetts` | `outetts.lora`, `outetts.lora_scale` | PEFT Llama adapters for the matching OuteTTS checkpoint. DAC is unchanged. |
 | YuE2 | `yue2` | `yue2.ar_lora`, `yue2.ar_lora_scale`, `yue2.nar_lora`, `yue2.nar_lora_scale` | Separate AR/NAR adapters, including NAR projection replacements. |
+| IndexTTS | `index_tts2` | `index_tts2.s2mel_lora`, `index_tts2.s2mel_lora_scale` | One safetensors file of S2Mel diffusion-transformer `lora_A`/`lora_B` factors with `r` and `alpha` metadata, loaded at run time only (the merge tool does not cover it); see the [model guide](models/index_tts2.md#s2mel-lora). |
 | ACE-Step | `ace_step` | `ace_step.lora`, `ace_step.lora_scale` | DiT matrix LoRA/LoKr in PEFT or ComfyUI/LyCORIS format. |
 | VibeVoice | `vibevoice` | `vibevoice.lora`, `vibevoice.lora_scale` | PEFT language-model adapters with optional diffusion-head and connector replacements. Also accepted as load options. |
 
