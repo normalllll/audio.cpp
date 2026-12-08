@@ -35,6 +35,8 @@ public:
     runtime::RunMode run_mode() const override;
     void prepare(const runtime::SessionPreparationRequest & request) override;
     runtime::TaskResult run(const runtime::TaskRequest & request) override;
+    // Offline run with caller-owned sampling state; request seeds do not apply to it.
+    runtime::TaskResult run(const runtime::TaskRequest & request, Qwen3TTSGenerationControl * control);
 
 private:
     runtime::TaskResult generate_stream(const runtime::TaskRequest & request) override;
@@ -58,7 +60,10 @@ private:
     };
 
     Qwen3TTSRequest make_request(const runtime::TaskRequest & request) const;
-    runtime::TaskResult synthesize(const runtime::TaskRequest & request, bool streaming);
+    runtime::TaskResult synthesize(
+        const runtime::TaskRequest & request,
+        bool streaming,
+        Qwen3TTSGenerationControl * control = nullptr);
     runtime::AudioBuffer decode_speech(const Qwen3SpeechCodes & codes,
         const Qwen3SpeechCodes * reference_codes = nullptr) const;
     runtime::AudioBuffer generate_audio(

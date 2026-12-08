@@ -29,6 +29,9 @@ struct HfTorchSamplingState {
     // Preserve full-population CUDA RNG coordinates when scores are a contiguous slice.
     uint64_t population_size = 0;
     uint64_t token_index_offset = 0;
+    // Without the CUDA fast path, draw from this caller-owned stream instead of reseeding and
+    // discarding call_index * vocabulary draws. Samplers with different vocabulary widths can share it.
+    std::mt19937 * cpu_rng = nullptr;
 };
 
 class HfSamplerScratch {

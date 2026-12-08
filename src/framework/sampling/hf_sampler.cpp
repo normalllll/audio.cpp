@@ -102,21 +102,19 @@ private:
     std::array<uint32_t, kStateN> state_{};
 };
 
-float torch_cpu_exponential_float(TorchCpuMt19937 & rng) {
+float torch_cpu_exponential_float(uint64_t bits) {
     constexpr uint64_t mask = (uint64_t{1} << std::numeric_limits<double>::digits) - 1U;
     constexpr double divisor = 1.0 / static_cast<double>(uint64_t{1} << std::numeric_limits<double>::digits);
-    const double uniform = static_cast<double>(rng.random64() & mask) * divisor;
+    const double uniform = static_cast<double>(bits & mask) * divisor;
     return static_cast<float>(-std::log1p(-uniform));
 }
 
+// Consumes one draw per score, masked entries included, as torch.multinomial does.
+template <typename Draw64>
 int32_t sample_torch_cpu_multinomial(
     const std::vector<float> & scores,
-    uint64_t seed,
-    uint64_t call_index,
+    Draw64 draw,
     std::string_view context) {
-    TorchCpuMt19937 rng(seed);
-    rng.discard_exponential_draws(call_index * static_cast<uint64_t>(scores.size()));
-
     float max_score = -std::numeric_limits<float>::infinity();
     for (const float score : scores) {
         if (std::isfinite(score)) {
@@ -129,7 +127,7 @@ int32_t sample_torch_cpu_multinomial(
     double best_rank = -std::numeric_limits<double>::infinity();
     int32_t best_token = -1;
     for (size_t token = 0; token < scores.size(); ++token) {
-        const float exponential = torch_cpu_exponential_float(rng);
+        const float exponential = torch_cpu_exponential_float(draw());
         if (!std::isfinite(scores[token])) {
             continue;
         }
@@ -472,7 +470,15 @@ int32_t HfTokenSampler::sample_from_processed_scores(
         return best_token;
     }
     if (torch_state != nullptr) {
-        return sample_torch_cpu_multinomial(scores, torch_state->seed, torch_state->call_index, context);
+        if (std::mt19937 * stream = torch_state->cpu_rng) {
+            return sample_torch_cpu_multinomial(scores, [stream] {
+                const auto high = static_cast<uint64_t>((*stream)());
+                return (high << 32U) | static_cast<uint64_t>((*stream)());
+            }, context);
+        }
+        TorchCpuMt19937 rng(torch_state->seed);
+        rng.discard_exponential_draws(torch_state->call_index * static_cast<uint64_t>(scores.size()));
+        return sample_torch_cpu_multinomial(scores, [&rng] { return rng.random64(); }, context);
     }
     HfLogitsProcessor::build_candidates(scores, scratch, context);
     std::discrete_distribution<size_t> distribution(scratch.weights_.begin(), scratch.weights_.end());
