@@ -4,6 +4,7 @@
 #include "engine/framework/codecs/qwen3_audio_tokenizer_runtime.h"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <random>
 #include <string>
@@ -31,6 +32,9 @@ struct Qwen3TTSGenerationControl {
     std::mt19937 rng;
     // Position of the stream for the CUDA-compatible sampler.
     uint64_t sample_call_index = 0;
+    // Called with the codes of each generated frame. An exception thrown here stops
+    // generation and propagates out of run().
+    std::function<void(const std::vector<int32_t> &)> on_frame;
 };
 
 struct Qwen3TTSGenerationOptions {

@@ -2041,6 +2041,9 @@ public:
             out.generated_codes.codes.insert(out.generated_codes.codes.end(), frame.codes.begin(), frame.codes.end());
             ++out.generated_codes.frames;
 
+            if (control.on_frame) {
+                control.on_frame(frame.codes);
+            }
             if (on_frame) {
                 on_frame(frame.codes);
             }
