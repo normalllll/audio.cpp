@@ -1,11 +1,15 @@
 #include "engine/models/irodori_tts/assets.h"
 
+#include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/model_spec/package.h"
 #include "engine/framework/io/config.h"
+#include "engine/framework/io/filesystem.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/runtime/options.h"
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -364,6 +368,136 @@ void validate_weight_anchors(const IrodoriTTSAssets & assets) {
     validate_codec_weights(assets.codec, *assets.codec_weights);
 }
 
+std::string shape_text(const std::vector<int64_t> & shape) {
+    std::string text = "[";
+    for (size_t i = 0; i < shape.size(); ++i) {
+        text += (i == 0 ? "" : ", ") + std::to_string(shape[i]);
+    }
+    return text + "]";
+}
+
+void require_lora_target(
+    const assets::TensorSource & base,
+    const std::string & name,
+    const std::vector<int64_t> & shape) {
+    const std::string hint = "; an adapter only fits the architecture it was trained on";
+    if (!base.has_tensor(name)) {
+        throw std::runtime_error("Irodori-TTS LoRA does not match this model: the model has no " + name + hint);
+    }
+    const auto expected = base.require_metadata(name).shape;
+    if (expected != shape) {
+        throw std::runtime_error(
+            "Irodori-TTS LoRA does not match this model: " + name + " is " + shape_text(expected) +
+            " in the model and " + shape_text(shape) + " in the adapter" + hint);
+    }
+}
+
+// Irodori-TTS adapters keep whole modules (modules_to_save), including bare parameters such as
+// duration_predictor.null_speaker that the shared adapter importer rejects, so the PEFT files are
+// read here and merged through the shared adapter source.
+assets::WeightAdapter read_irodori_lora(
+    const std::filesystem::path & path,
+    const assets::TensorSource & base,
+    float strength) {
+    auto file = path;
+    if (engine::io::is_existing_directory(path)) {
+        const auto found = assets::find_tensor_file(path, "adapter_model");
+        if (!found) {
+            throw std::runtime_error("Irodori-TTS LoRA has no adapter_model checkpoint: " + path.string());
+        }
+        file = *found;
+    }
+    const auto config_path = file.parent_path() / "adapter_config.json";
+    if (!engine::io::is_existing_file(config_path)) {
+        throw std::runtime_error("Irodori-TTS LoRA requires adapter_config.json beside " + file.string());
+    }
+    const auto config = json::parse_file(config_path);
+    if (json::optional_string(config, "peft_type", "LORA") != "LORA" ||
+        json::optional_bool(config, "use_dora", false) || json::optional_bool(config, "use_qalora", false) ||
+        json::optional_bool(config, "fan_in_fan_out", false) || json::optional_bool(config, "lora_bias", false)) {
+        throw std::runtime_error("Irodori-TTS LoRA supports plain PEFT LoRA adapters only");
+    }
+    for (const auto * field : {"rank_pattern", "alpha_pattern"}) {
+        const auto * pattern = config.find(field);
+        if (pattern != nullptr && !pattern->is_null() && !pattern->as_object().empty()) {
+            throw std::runtime_error(std::string("Irodori-TTS LoRA does not support ") + field);
+        }
+    }
+    const int64_t rank = json::require_i64(config, "r");
+    if (rank <= 0) {
+        throw std::runtime_error("Irodori-TTS LoRA rank must be positive");
+    }
+    const float divisor = json::optional_bool(config, "use_rslora", false)
+        ? std::sqrt(static_cast<float>(rank))
+        : static_cast<float>(rank);
+    const float scale = strength * (json::require_f32(config, "lora_alpha") / divisor);
+    std::vector<std::string> saved_modules;
+    if (const auto * modules = config.find("modules_to_save"); modules != nullptr && !modules->is_null()) {
+        for (const auto & module : modules->as_array()) {
+            saved_modules.push_back(module.as_string() + ".");
+        }
+    }
+
+    const auto source = assets::open_tensor_source(file);
+    assets::WeightAdapter adapter;
+    // Target weight -> the A and B factor names in the adapter file.
+    std::map<std::string, std::pair<std::string, std::string>> factors;
+    for (const auto & tensor : source->tensors()) {
+        std::string name = tensor.name;
+        if (name.rfind("base_model.model.", 0) == 0) {
+            name.erase(0, std::string("base_model.model.").size());
+        }
+        const bool saved = std::any_of(saved_modules.begin(), saved_modules.end(), [&](const std::string & module) {
+            return name.rfind(module, 0) == 0;
+        });
+        if (saved) {
+            require_lora_target(base, name, tensor.shape);
+            adapter.replacements.emplace(
+                name, assets::WeightReplacement{tensor.shape, source->require_f32(tensor.name)});
+            continue;
+        }
+        const std::string a_suffix = ".lora_A.weight";
+        const std::string b_suffix = ".lora_B.weight";
+        const auto ends_with = [&](const std::string & suffix) {
+            return name.size() > suffix.size() &&
+                name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+        };
+        const bool is_a = ends_with(a_suffix);
+        if (!is_a && !ends_with(b_suffix)) {
+            throw std::runtime_error("Irodori-TTS LoRA has an unsupported tensor: " + tensor.name);
+        }
+        auto & pair = factors[name.substr(0, name.size() - a_suffix.size()) + ".weight"];
+        (is_a ? pair.first : pair.second) = tensor.name;
+    }
+    for (const auto & module : saved_modules) {
+        for (const auto & tensor : base.tensors()) {
+            if (tensor.name.rfind(module, 0) == 0 && adapter.replacements.count(tensor.name) == 0) {
+                throw std::runtime_error("Irodori-TTS LoRA does not provide " + tensor.name + " of a saved module");
+            }
+        }
+    }
+    for (const auto & [target, names] : factors) {
+        if (names.first.empty() || names.second.empty()) {
+            throw std::runtime_error("Irodori-TTS LoRA is missing an A/B pair for " + target);
+        }
+        const auto a = source->require_metadata(names.first).shape;
+        const auto b = source->require_metadata(names.second).shape;
+        if (a.size() != 2 || b.size() != 2 || a[0] != rank || b[1] != rank) {
+            throw std::runtime_error("Irodori-TTS LoRA factors do not have rank " + std::to_string(rank) + ": " + target);
+        }
+        require_lora_target(base, target, {b[0], a[1]});
+        adapter.updates.emplace(target, assets::WeightUpdate{
+            assets::LowRankWeightUpdate{
+                source->require_f32(names.first), source->require_f32(names.second), rank, a[1], b[0]},
+            scale,
+            assets::WeightMergeMode::DeltaF32});
+    }
+    if (adapter.updates.empty()) {
+        throw std::runtime_error("Irodori-TTS LoRA contains no LoRA factors: " + file.string());
+    }
+    return adapter;
+}
+
 }  // namespace
 
 int64_t IrodoriModelConfig::patched_latent_dim() const noexcept {
@@ -414,6 +548,22 @@ std::shared_ptr<const IrodoriTTSAssets> load_irodori_tts_assets(const std::files
     assets->codec_weights = assets->resources.open_tensor_source("codec_weights");
     validate_weight_anchors(*assets);
     return assets;
+}
+
+std::shared_ptr<const IrodoriTTSAssets> apply_irodori_tts_lora(
+    std::shared_ptr<const IrodoriTTSAssets> assets,
+    const std::unordered_map<std::string, std::string> & options) {
+    const auto path = engine::runtime::find_option(options, {"irodori_tts.lora"});
+    if (!path || path->empty()) {
+        return assets;
+    }
+    const float strength =
+        engine::runtime::parse_finite_float_option(options, {"irodori_tts.lora_scale"}).value_or(1.0F);
+    auto adapter = read_irodori_lora(std::filesystem::u8path(*path), *assets->model_weights, strength);
+    auto adapted = std::make_shared<IrodoriTTSAssets>(*assets);
+    adapted->model_weights = engine::assets::make_weight_adapter_source(
+        assets->model_weights, std::move(adapter), "irodori_tts.lora");
+    return adapted;
 }
 
 }  // namespace engine::models::irodori_tts

@@ -226,6 +226,7 @@ endif()
 if (irodori_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(irodori_text_tokenizer_test tests/irodori_tts/test_text_tokenizer.cpp)
     add_engine_test(irodori_duration_noise_test tests/irodori_tts/test_duration_noise.cpp)
+    add_engine_test(irodori_lora_test tests/irodori_tts/test_lora.cpp)
 endif()
 
 # kaldi_fbank_sparse

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace engine::models::irodori_tts {
@@ -139,5 +140,11 @@ struct IrodoriTTSAssets {
 };
 
 std::shared_ptr<const IrodoriTTSAssets> load_irodori_tts_assets(const std::filesystem::path & model_path);
+
+// Applies the PEFT adapter named by irodori_tts.lora, scaled by irodori_tts.lora_scale, to the
+// model weights. Returns the given assets when no adapter is set.
+std::shared_ptr<const IrodoriTTSAssets> apply_irodori_tts_lora(
+    std::shared_ptr<const IrodoriTTSAssets> assets,
+    const std::unordered_map<std::string, std::string> & options);
 
 }  // namespace engine::models::irodori_tts

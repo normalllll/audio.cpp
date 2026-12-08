@@ -102,7 +102,8 @@ runtime::SessionOptions require_supported_session_options(
        {"irodori_tts.codec_backend", "irodori_tts.codec_decode_chunk_steps",
         "irodori_tts.codec_decode_overlap_steps",
         "irodori_tts.codec_encode_chunk_steps",
-        "irodori_tts.codec_encode_overlap_steps"}) {
+        "irodori_tts.codec_encode_overlap_steps", "irodori_tts.lora",
+        "irodori_tts.lora_scale"}) {
     if (checked_contract->session_option_keys.find(key) ==
         checked_contract->session_option_keys.end()) {
       validation_options.options.erase(key);
@@ -654,7 +655,7 @@ IrodoriTTSSession::IrodoriTTSSession(
     std::shared_ptr<const engine::model_spec::ModelContract> contract)
     : RuntimeSessionBase(require_supported_session_options(std::move(options), contract)),
       task_(task),
-      assets_(require_assets(std::move(assets))),
+      assets_(apply_irodori_tts_lora(require_assets(std::move(assets)), this->options().options)),
       contract_(require_contract(std::move(contract))),
       tokenizer_(assets_),
       reference_speaker_cache_(resolve_reference_cache_slots(this->options())) {

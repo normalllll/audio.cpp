@@ -93,6 +93,22 @@ audiocpp_cli --task tts --family irodori_tts \
 
 The file must hold a `speaker_embedding` tensor of shape `[tokens, speaker_dim]` (F32, F16 or BF16). An embedding cannot be combined with reference audio or `no_ref=true`. Use it with the base checkpoint it was trained on: an embedding from another checkpoint with the same `speaker_dim` loads, but the speaker match is not guaranteed.
 
+## LoRA Adapters
+
+Session option `irodori_tts.lora` loads a PEFT LoRA adapter trained with Irodori-TTS: a directory holding `adapter_config.json` and `adapter_model.safetensors`, or the checkpoint file itself. The LoRA factors are added to the DiT weights while the session loads, before the conversion to `irodori_tts.weight_type`, and the modules the adapter saved whole (`modules_to_save`, the duration predictor) replace the base ones. The base files are not changed.
+
+```bash
+audiocpp_cli --task tts --family irodori_tts \
+  --model models/irodori-tts-v4.1-small.gguf \
+  --backend cuda --language ja \
+  --text "こんにちは、これは学習した声です。" \
+  --session-option irodori_tts.lora=adapters/my-voice \
+  --request-option no_ref=true \
+  --out out.wav
+```
+
+`irodori_tts.lora_scale` (default `1`) multiplies the adapter's alpha/r coefficient. Saved modules are not scaled, so leave the adapter out to get the base model. An adapter only fits the architecture it was trained on (v4 Small or v4 Large); one that does not match is rejected. DoRA and per-module `rank_pattern`/`alpha_pattern` are not supported.
+
 ## Reference Length
 
 Like Python Irodori-TTS, reference audio longer than the checkpoint's `ref_max_seconds` is cut to its first `ref_max_seconds` before it is encoded: 120 seconds for v4, and 30 seconds for checkpoints that do not state it (v3). Request option `reference_duration_sec` (legacy `max_ref_sec`, Python's `max_ref_seconds`) sets another length in seconds; `0` keeps the whole reference. Speaker embeddings are not affected.
@@ -131,6 +147,8 @@ v4 uses the normalized schema-v1 option names directly. New requests should use 
 
 | Option | Values | Default | Meaning |
 |---|---|---:|---|
+| `irodori_tts.lora` | path | unset | PEFT LoRA adapter directory or checkpoint file. See [LoRA Adapters](#lora-adapters). |
+| `irodori_tts.lora_scale` | float | `1` | Multiplier for the adapter's alpha/r scaling. |
 | `irodori_tts.weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Model weight storage type. |
 | `irodori_tts.codec_weight_type` | `native`, `f32`, `f16`, `q8_0` | `native` | DACVAE codec weight storage type. |
 | `irodori_tts.mem_saver` | bool | `true` | Release staged runtime graphs after request phases. |
