@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,16 @@ enum class Qwen3TTSPerfMode {
     MixedAttention,
 };
 
+// Sampling state owned by the caller. Passing it to Qwen3TTSSession::run makes the talker and
+// the code predictor draw from one Torch-compatible stream across all text chunks, so a seed
+// selects the same samples as the Python reference.
+struct Qwen3TTSGenerationControl {
+    explicit Qwen3TTSGenerationControl(uint32_t seed) : rng(seed) {}
+    std::mt19937 rng;
+    // Position of the stream for the CUDA-compatible sampler.
+    uint64_t sample_call_index = 0;
+};
+
 struct Qwen3TTSGenerationOptions {
     int64_t max_new_tokens = 2048;
     bool do_sample = true;
@@ -34,6 +45,7 @@ struct Qwen3TTSGenerationOptions {
     int subtalker_top_k = 50;
     float subtalker_top_p = 1.0F;
     uint32_t seed = 1234;
+    Qwen3TTSGenerationControl * control = nullptr;
 };
 
 enum class Qwen3VoiceCloneMode {

@@ -541,10 +541,16 @@ void Qwen3TTSSession::prepare(const runtime::SessionPreparationRequest & request
 }
 
 runtime::TaskResult Qwen3TTSSession::run(const runtime::TaskRequest & request) {
+    return run(request, nullptr);
+}
+
+runtime::TaskResult Qwen3TTSSession::run(
+    const runtime::TaskRequest & request,
+    Qwen3TTSGenerationControl * control) {
     if (task_.mode != runtime::RunMode::Offline) {
         throw std::runtime_error("Qwen3 TTS run requires an offline session");
     }
-    return synthesize(request, false);
+    return synthesize(request, false, control);
 }
 
 runtime::TaskResult Qwen3TTSSession::generate_stream(const runtime::TaskRequest & request) {
@@ -674,7 +680,10 @@ runtime::AudioBuffer Qwen3TTSSession::generate_audio(
     return audio;
 }
 
-runtime::TaskResult Qwen3TTSSession::synthesize(const runtime::TaskRequest & request, bool streaming) {
+runtime::TaskResult Qwen3TTSSession::synthesize(
+    const runtime::TaskRequest & request,
+    bool streaming,
+    Qwen3TTSGenerationControl * control) {
     require_prepared("Qwen3 TTS run");
     const auto wall_start = Clock::now();
     const int64_t stream_frames = streaming
@@ -701,7 +710,8 @@ runtime::TaskResult Qwen3TTSSession::synthesize(const runtime::TaskRequest & req
         runtime::AudioBuffer merged_audio;
         Qwen3SpeechCodes codes;
         for (const auto & chunk_request : chunk_requests) {
-            const Qwen3TTSRequest qwen_request = make_request(chunk_request);
+            Qwen3TTSRequest qwen_request = make_request(chunk_request);
+            qwen_request.generation.control = control;
             const auto prefill_start = Clock::now();
             const auto prefill = prompt_builder.build_prefill(qwen_request);
             prefill_ms += engine::debug::elapsed_ms(prefill_start, Clock::now());
@@ -742,7 +752,8 @@ runtime::TaskResult Qwen3TTSSession::synthesize(const runtime::TaskRequest & req
         runtime::AudioBuffer merged_audio;
         Qwen3SpeechCodes codes;
         for (const auto & chunk_request : chunk_requests) {
-            const Qwen3TTSRequest qwen_request = make_request(chunk_request);
+            Qwen3TTSRequest qwen_request = make_request(chunk_request);
+            qwen_request.generation.control = control;
             const auto prefill_start = Clock::now();
             const auto prefill = prompt_builder.build_prefill(qwen_request);
             prefill_ms += engine::debug::elapsed_ms(prefill_start, Clock::now());
@@ -792,7 +803,8 @@ runtime::TaskResult Qwen3TTSSession::synthesize(const runtime::TaskRequest & req
     Qwen3SpeechCodes codes;
     std::optional<Qwen3SpeechCodes> reference_codes;
     for (const auto & chunk_request : chunk_requests) {
-        const Qwen3TTSRequest qwen_request = make_request(chunk_request);
+        Qwen3TTSRequest qwen_request = make_request(chunk_request);
+        qwen_request.generation.control = control;
         const auto prompt_start = Clock::now();
         const auto & voice_prompt = resolve_voice_prompt(*qwen_request.voice_clone, prompt_builder);
         prompt_ms += engine::debug::elapsed_ms(prompt_start, Clock::now());

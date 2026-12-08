@@ -589,6 +589,37 @@ void benchmark_sampler_path() {
     std::cout << "hf_sampler_speedup " << (reference_ms / optimized_ms) << '\n';
 }
 
+void test_shared_cpu_stream_continues_across_vocabulary_widths() {
+    const TorchCudaSamplingPolicy policy;
+    const HfSamplingOptions options;
+    // Every width divides the draws consumed before it, so the reseeded sampler can address
+    // the same stream position through its call index.
+    const std::vector<size_t> widths = {64, 32, 32, 64, 64};
+    HfSampler sampler;
+    HfSamplerScratch scratch;
+    std::mt19937 stream(1234);
+    std::mt19937 unused(0);
+    uint64_t consumed = 0;
+    for (size_t call = 0; call < widths.size(); ++call) {
+        const auto logits = make_logits(widths[call], static_cast<int>(call));
+        HfTorchSamplingState shared;
+        shared.policy = &policy;
+        shared.cpu_rng = &stream;
+        HfTorchSamplingState reseeded;
+        reseeded.policy = &policy;
+        reseeded.seed = 1234;
+        reseeded.call_index = consumed / widths[call];
+        engine::test::require_eq(
+            sampler.sample(logits, {}, options, scratch, stream, &shared, "shared stream"),
+            sampler.sample(logits, {}, options, scratch, unused, &reseeded, "reseeded"),
+            "shared stream sampled token");
+        consumed += widths[call];
+    }
+    std::mt19937 end(1234);
+    end.discard(consumed * 2);
+    engine::test::require(stream == end, "every vocabulary entry consumes one draw");
+}
+
 }  // namespace
 
 int main() {
@@ -604,6 +635,7 @@ int main() {
         test_matches_reference_fallback_sampler();
         test_matches_reference_torch_sampler();
         test_cuda_population_offset_matches_full_scores();
+        test_shared_cpu_stream_continues_across_vocabulary_widths();
         benchmark_sampler_path();
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';

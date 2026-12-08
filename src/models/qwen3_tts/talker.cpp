@@ -1482,6 +1482,7 @@ int32_t sample_index(
     const engine::sampling::TorchCudaSamplingPolicy & sampling_policy,
     uint64_t seed,
     uint64_t call_index,
+    bool torch_cpu_stream,
     engine::sampling::HfSamplerScratch & scratch) {
     engine::sampling::HfSamplingOptions options;
     options.top_k = top_k;
@@ -1491,10 +1492,11 @@ int32_t sample_index(
     state.policy = &sampling_policy;
     state.seed = seed;
     state.call_index = call_index;
-    // Qwen uses std::mt19937 on CPU; only CUDA uses Torch-compatible draws.
+    // Off CUDA, draws are Torch-compatible only when the caller owns the sampling stream.
+    state.cpu_rng = torch_cpu_stream ? &rng : nullptr;
     return engine::sampling::HfSampler{}.sample(
         logits, {}, options, scratch, rng,
-        sampling_policy.cuda_fast_path ? &state : nullptr, "Qwen3 TTS");
+        sampling_policy.cuda_fast_path || torch_cpu_stream ? &state : nullptr, "Qwen3 TTS");
 }
 
 void apply_main_talker_processors(
@@ -1649,6 +1651,7 @@ public:
                 weights_->sampling_policy(),
                 options.seed,
                 sample_call_index++,
+                options.control != nullptr,
                 sampling_scratch_)
             : argmax_index(logits.values);
         out.codes.push_back(code);
@@ -1668,6 +1671,7 @@ public:
                     weights_->sampling_policy(),
                     options.seed,
                     sample_call_index++,
+                    options.control != nullptr,
                     sampling_scratch_)
                 : argmax_index(logits.values);
             out.codes.push_back(code);
@@ -1913,7 +1917,9 @@ public:
         if (max_new_tokens <= 0 || max_new_tokens > generation_capacity_) {
             throw std::runtime_error("Qwen3 talker generation token count exceeds capacity");
         }
-        std::mt19937 rng(options.seed);
+        Qwen3TTSGenerationControl local_control(options.seed);
+        auto & control = options.control != nullptr ? *options.control : local_control;
+        auto & rng = control.rng;
         const auto prompt_state_start = Clock::now();
         if (!cached_prompt_state_.has_value() ||
             !cached_prompt_prefill_.has_value() ||
@@ -1990,7 +1996,7 @@ public:
         const int64_t trailing_rows = static_cast<int64_t>(state.trailing_text.size()) / config.hidden_size;
         std::vector<int32_t> generated_first_codes;
         generated_first_codes.reserve(static_cast<size_t>(max_new_tokens));
-        uint64_t sample_call_index = 0;
+        auto & sample_call_index = control.sample_call_index;
         double processor_ms = 0.0;
         double code_predictor_ms = 0.0;
         double frame_embed_ms = 0.0;
@@ -2011,6 +2017,7 @@ public:
                     weights_->sampling_policy(),
                     options.seed,
                     sample_call_index++,
+                    options.control != nullptr,
                     sampling_scratch_)
                 : argmax_index(logits);
             processor_ms += engine::debug::elapsed_ms(processor_start, Clock::now());
