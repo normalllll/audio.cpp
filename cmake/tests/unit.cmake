@@ -212,6 +212,11 @@ add_engine_test(hf_tokenizer_sequence_decode_test tests/unittests/test_hf_tokeni
 # hf_tokenizer_vocab_bounds
 add_engine_test(hf_tokenizer_vocab_bounds_test tests/unittests/test_hf_tokenizer_vocab_bounds.cpp)
 
+# Hidden-state normalization statistics (IndexTTS2)
+if (index_tts2 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(index_tts2_semantic_statistics_test tests/index_tts2/semantic_statistics_test.cpp)
+endif()
+
 # Request validation (IndexTTS2)
 if (index_tts2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(index_tts2_request_test tests/index_tts2/request_test.cpp)
