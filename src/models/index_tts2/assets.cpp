@@ -1,11 +1,15 @@
 #include "engine/models/index_tts2/assets.h"
 
+#include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/model_spec/package.h"
 #include "engine/framework/io/config.h"
 #include "engine/framework/io/json.h"
+#include "engine/framework/io/safetensors.h"
 #include "engine/framework/io/yaml.h"
 
+#include <cmath>
 #include <stdexcept>
+#include <string>
 
 namespace engine::models::index_tts2 {
 namespace {
@@ -241,7 +245,59 @@ void validate_weight_anchors(const IndexTTS2Assets & assets) {
     validate_qwen_weights(*assets.qwen_emotion_weights);
 }
 
+float lora_metadata_number(
+    const engine::io::SafeTensorIndex & index,
+    const std::string & key,
+    const std::filesystem::path & adapter_file) {
+    const auto it = index.metadata.find(key);
+    if (it != index.metadata.end()) {
+        size_t parsed = 0;
+        float value = 0.0F;
+        try {
+            value = std::stof(it->second, &parsed);
+        } catch (const std::logic_error &) {
+            parsed = 0;
+        }
+        if (parsed == it->second.size() && std::isfinite(value) && value > 0.0F) {
+            return value;
+        }
+    }
+    throw std::runtime_error(
+        "IndexTTS2 S2Mel LoRA metadata needs a positive " + key + ": " + adapter_file.u8string());
+}
+
 }  // namespace
+
+std::shared_ptr<const assets::TensorSource> apply_index_tts2_s2mel_lora(
+    std::shared_ptr<const assets::TensorSource> s2mel_weights,
+    const std::filesystem::path & adapter_file,
+    float strength) {
+    const auto index = engine::io::load_safetensors_index(adapter_file);
+    const float rank = lora_metadata_number(index, "r", adapter_file);
+    assets::WeightAdapterReadOptions options;
+    options.strength = strength;
+    options.scale_override = lora_metadata_number(index, "alpha", adapter_file) / rank;
+    auto adapter = assets::read_weight_adapter(adapter_file, options);
+    for (const auto & [name, update] : adapter.updates) {
+        const auto * factors = std::get_if<assets::LowRankWeightUpdate>(&update.factors);
+        if (factors == nullptr || static_cast<float>(factors->r) != rank) {
+            throw std::runtime_error("IndexTTS2 S2Mel LoRA factors do not match its rank: " + name);
+        }
+    }
+    // The adapter names modules of the CFM model; the packaged tensors carry its `cfm.` prefix.
+    const std::string prefix = "cfm.";
+    const std::string blocks = prefix + "estimator.transformer.layers.";
+    assets::WeightAdapterBindings bindings;
+    for (const auto & tensor : s2mel_weights->tensors()) {
+        if (tensor.name.rfind(blocks, 0) == 0 && tensor.shape.size() == 2) {
+            bindings.add(tensor.name.substr(prefix.size()), tensor.name);
+        }
+    }
+    auto plan = assets::bind_weight_adapter(
+        *s2mel_weights, std::move(adapter), bindings, assets::WeightMergeMode::DeltaF32);
+    return assets::make_weight_adapter_source(
+        std::move(s2mel_weights), std::move(plan), "index_tts2.s2mel_lora");
+}
 
 std::shared_ptr<const IndexTTS2Assets> load_index_tts2_assets(const std::filesystem::path & model_path) {
     auto assets = std::make_shared<IndexTTS2Assets>();

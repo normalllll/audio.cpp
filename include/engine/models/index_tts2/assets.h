@@ -26,4 +26,12 @@ struct IndexTTS2Assets {
 
 std::shared_ptr<const IndexTTS2Assets> load_index_tts2_assets(const std::filesystem::path & model_path);
 
+// S2Mel weights with a LoRA adapter merged into them as they load. The adapter is
+// a safetensors file of `estimator.transformer.layers.N.<linear>.lora_A/.lora_B`
+// factors with `r` and `alpha` in its metadata; strength multiplies alpha/r.
+std::shared_ptr<const assets::TensorSource> apply_index_tts2_s2mel_lora(
+    std::shared_ptr<const assets::TensorSource> s2mel_weights,
+    const std::filesystem::path & adapter_file,
+    float strength);
+
 }  // namespace engine::models::index_tts2
