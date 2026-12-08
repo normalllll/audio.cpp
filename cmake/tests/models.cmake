@@ -683,6 +683,7 @@ if (index_tts2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(index_tts2_request_test tests/index_tts2/request_test.cpp)
     add_engine_test(index_tts2_s2mel_lora_test tests/index_tts2/s2mel_lora_test.cpp)
     add_engine_test(index_tts2_sampling_parity_test tests/index_tts2/sampling_parity_test.cpp)
+    add_engine_test(index_tts2_semantic_statistics_test tests/index_tts2/semantic_statistics_test.cpp)
     add_engine_test_target(index_tts2_text_controls_probe tests/index_tts2/text_controls_probe.cpp)
 endif()
 

@@ -516,6 +516,19 @@ private:
     ggml_backend_buffer_t input_buffer_ = nullptr;
 };
 
+void load_index_tts2_semantic_statistics(
+    IndexTTS2Wav2Vec2BertWeights & weights,
+    const engine::assets::TensorSource & stats) {
+    weights.semantic_mean = weights.store->make_from_f32(
+        engine::core::TensorShape::from_dims({kHidden}),
+        engine::assets::TensorStorageType::F32,
+        stats.require_f32("mean", {kHidden}));
+    weights.semantic_std = weights.store->make_from_f32(
+        engine::core::TensorShape::from_dims({kHidden}),
+        engine::assets::TensorStorageType::F32,
+        wav2vec2bert_std(stats));
+}
+
 std::shared_ptr<const IndexTTS2Wav2Vec2BertWeights> load_index_tts2_wav2vec2bert_weights(
     const IndexTTS2Assets & assets,
     ggml_backend_t backend,
@@ -552,14 +565,7 @@ std::shared_ptr<const IndexTTS2Wav2Vec2BertWeights> load_index_tts2_wav2vec2bert
             matmul_storage_type,
             conv_storage_type));
     }
-    weights->semantic_mean = weights->store->make_from_f32(
-        engine::core::TensorShape::from_dims({kHidden}),
-        matmul_storage_type,
-        assets.wav2vec2bert_stats->require_f32("mean", {kHidden}));
-    weights->semantic_std = weights->store->make_from_f32(
-        engine::core::TensorShape::from_dims({kHidden}),
-        matmul_storage_type,
-        wav2vec2bert_std(*assets.wav2vec2bert_stats));
+    load_index_tts2_semantic_statistics(*weights, *assets.wav2vec2bert_stats);
 
     weights->store->upload();
     assets.wav2vec2bert_weights->release_storage();

@@ -61,6 +61,13 @@ struct IndexTTS2SemanticEmbedding {
     int64_t dims = 0;
 };
 
+// Adds the hidden-state normalization statistics to `weights.store`. The graph
+// uses them as elementwise operands, which backends do not provide for every
+// weight type, so they are F32 independently of the session's weight types.
+void load_index_tts2_semantic_statistics(
+    IndexTTS2Wav2Vec2BertWeights & weights,
+    const engine::assets::TensorSource & stats);
+
 std::shared_ptr<const IndexTTS2Wav2Vec2BertWeights> load_index_tts2_wav2vec2bert_weights(
     const IndexTTS2Assets & assets,
     ggml_backend_t backend,
