@@ -210,6 +210,19 @@
     ],
     "session": [
       {
+        "name": "lora",
+        "type": "path",
+        "description": "PEFT LoRA adapter directory or adapter_model.safetensors trained with Irodori-TTS on the same v4, v4.1 or v4 Large checkpoint, including its saved modules. Not supported on v3 checkpoints.",
+        "required": false
+      },
+      {
+        "name": "lora_scale",
+        "type": "float",
+        "description": "Multiplier for the adapter's alpha/r scaling; saved modules are not scaled; default 1.",
+        "required": false,
+        "default": 1.0
+      },
+      {
         "name": "weight_type",
         "type": "enum",
         "description": "Model weight storage type; default native.",

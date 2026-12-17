@@ -706,6 +706,7 @@ endif()
 # irodori_tts
 if (irodori_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(irodori_text_tokenizer_test tests/irodori_tts/test_text_tokenizer.cpp)
+    add_engine_test(irodori_lora_test tests/irodori_tts/test_lora.cpp)
     add_engine_test_target(irodori_codepoint_frontend_probe tests/irodori_tts/codepoint_frontend.cpp)
     target_link_libraries(irodori_codepoint_frontend_probe PRIVATE utf8proc_vendor)
     audiocpp_use_utf8_codepage(irodori_codepoint_frontend_probe)

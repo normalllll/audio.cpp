@@ -131,6 +131,8 @@ v4 uses the normalized schema-v1 option names directly. New requests should use 
 
 | Option | Values | Default | Meaning |
 |---|---|---:|---|
+| `irodori_tts.lora` | path | unset | PEFT LoRA adapter directory or `adapter_model.safetensors` for a v4, v4.1 or v4 Large checkpoint. See [LoRA adapters](#lora-adapters). |
+| `irodori_tts.lora_scale` | float | `1` | Multiplier for the adapter's alpha/r scaling. |
 | `irodori_tts.weight_type` | `native`, `f32`, `f16`, `bf16`, `q8_0` | `native` | Model weight storage type. |
 | `irodori_tts.codec_weight_type` | `native`, `f32`, `f16`, `q8_0` | `native` | DACVAE codec weight storage type. |
 | `irodori_tts.mem_saver` | bool | `true` | Release staged runtime graphs after request phases. |
@@ -166,6 +168,42 @@ Peak GPU memory, v4 Small Q8_0 on CUDA, 48 steps:
 | 34.7 s reference clip, first request (includes the encode) | 5,154 MiB | 5,176 MiB | 2,427 MiB |
 
 Requests take about 5-10% longer. The output is not bit-identical: on CPU the waveform differs by at most one 16-bit step; on CUDA the chunked decode is about 67 dB SNR from the whole-sequence decode, and a chunked reference encode changes the speaker condition about as much as `codec_weight_type=f16` does. Keep the overlap at `16`: with `0` the window edges click.
+
+## LoRA adapters
+
+Session option `irodori_tts.lora` loads a PEFT LoRA adapter written by the
+Irodori-TTS trainer: a directory holding `adapter_config.json` and
+`adapter_model.safetensors`, or that safetensors file with its config beside it.
+The adapter must come from the same v4, v4.1 or v4 Large checkpoint as the model
+file. The trainer's `lora_r`, `lora_alpha`, `lora_bias` `none` or `all`, every
+`lora_target_modules` preset, regular expression or suffix list, and
+`lora_modules_to_save` (the Duration Predictor by default) are supported; DoRA,
+QALoRA, a PEFT `lora_bias` inside the LoRA layer and transposed
+(`fan_in_fan_out`) factors are rejected, and so is any adapter on a v3
+checkpoint.
+
+```bash
+audiocpp_cli --task tts --family irodori_tts \
+  --model models/Irodori-TTS-v4-Small-GGUF/irodori-tts-v4-small-q8_0.gguf \
+  --backend cuda --language ja \
+  --text "こんにちは、これは学習した声です。" \
+  --session-option irodori_tts.lora=adapters/my-voice \
+  --out out.wav
+```
+
+The adapter is merged into the weights while the session loads them, before the
+conversion to `irodori_tts.weight_type`, and the model file is not changed. A
+session therefore holds one adapter: use another adapter, or none, by creating a
+new session.
+
+`irodori_tts.lora_scale` (default `1`) multiplies the low-rank updates only. The
+modules the adapter saved whole (`modules_to_save`, including bare parameters
+such as `duration_predictor.null_caption`) always replace the base ones,
+whatever the scale, and so do the biases of `lora_bias` `all`; leave the adapter
+out to get the base model. An adapter whose tensors are missing from the
+checkpoint or have other shapes, and one that leaves part of a saved module out,
+are rejected as invalid session options. v5 adapters load through
+[`irodori_tts_v5`](irodori_tts_v5.md#lora-adapters).
 
 ## Compatibility
 
