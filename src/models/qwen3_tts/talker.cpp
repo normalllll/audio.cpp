@@ -60,6 +60,20 @@ using Clock = std::chrono::steady_clock;
 namespace binding = modules::binding;
 
 constexpr int64_t kInitialGeneratedStepCacheFrames = 128;
+// The talker step cache capacity is a multiple of this many rows. Attention
+// reduces over the whole capacity, so the capacity must not depend on earlier
+// requests; rounding it to a bucket lets requests of similar length share one
+// step graph and its CUDA graph instead of building and capturing a new one
+// (about 11 ms). Eager attention also runs over the masked rows, about 1.7 us
+// of talker time per row and frame on an RTX 5080, so a wider bucket costs more
+// per frame than it saves in rebuilds for sentences longer than a few seconds.
+// With 64, the step needs at most about 0.1 ms more per frame, and with a
+// speaker-embedding prompt most sentences fall into the 192- or 256-row bucket.
+constexpr int64_t kStepCacheBucketRows = 64;
+
+int64_t round_up_to_bucket(int64_t rows) {
+    return (rows + kStepCacheBucketRows - 1) / kStepCacheBucketRows * kStepCacheBucketRows;
+}
 constexpr size_t kTalkerWeightContextBytes = 64ull * 1024ull * 1024ull;
 
 struct GgmlContextDeleter {
@@ -1233,15 +1247,7 @@ public:
         int64_t cache_steps)
         : weights_(std::move(weights)),
           cache_steps_(cache_steps) {
-        if (cache_steps_ <= 0) {
-            throw std::runtime_error("Qwen3 talker cached step graph requires positive cache capacity");
-        }
-        const int64_t alignment = weights_->talker_kv_cache_alignment();
-        const int64_t padding = (alignment - cache_steps_ % alignment) % alignment;
-        if (cache_steps_ > std::numeric_limits<int64_t>::max() - padding) {
-            throw std::runtime_error("Qwen3 talker KV cache alignment exceeds supported capacity");
-        }
-        cache_steps_ += padding;
+        cache_steps_ = padded_cache_steps(*weights_, cache_steps_);
         ggml_init_params params{weights_->graph_arena_bytes(), nullptr, true};
         ctx_.reset(ggml_init(params));
         if (ctx_ == nullptr) {
@@ -1314,8 +1320,27 @@ public:
         graph_allocator_.reset();
     }
 
-    bool can_run(const Qwen3TalkerWeightsRuntime & weights, int64_t required_capacity) const {
-        return weights_.get() == &weights && cache_steps_ >= required_capacity;
+    static int64_t padded_cache_steps(const Qwen3TalkerWeightsRuntime & weights, int64_t cache_steps) {
+        if (cache_steps <= 0) {
+            throw std::runtime_error("Qwen3 talker cached step graph requires positive cache capacity");
+        }
+        const int64_t alignment = weights.talker_kv_cache_alignment();
+        const int64_t padding = (alignment - cache_steps % alignment) % alignment;
+        if (cache_steps > std::numeric_limits<int64_t>::max() - padding) {
+            throw std::runtime_error("Qwen3 talker KV cache alignment exceeds supported capacity");
+        }
+        return cache_steps + padding;
+    }
+
+    bool can_run(int64_t required_capacity) const {
+        return cache_steps_ >= required_capacity;
+    }
+
+    // Attention reduces over the whole cache capacity, masked rows included, and
+    // the reduction order follows that length: two runs give the same numbers
+    // only at the same capacity, not merely at enough capacity.
+    bool has_capacity(const Qwen3TalkerWeightsRuntime & weights, int64_t cache_steps) const {
+        return weights_.get() == &weights && cache_steps_ == padded_cache_steps(weights, cache_steps);
     }
 
     int64_t cache_steps() const noexcept {
@@ -1921,34 +1946,37 @@ public:
         double import_prefill_state_ms = 0.0;
         int64_t cached_step_capacity = 0;
         bool cached_graph_has_state = false;
+        // The capacity in use at every frame follows from this request alone: it
+        // starts at a bucket that holds the prompt and the first frames and
+        // doubles when generation outgrows it. A graph kept from an earlier
+        // request is reused whenever it has exactly that capacity, so a request
+        // gives the same codes as it would in a fresh process.
+        const int64_t largest_capacity = round_up_to_bucket(prompt_steps + max_new_tokens);
         auto ensure_cached_step_capacity = [&](int64_t required_capacity) {
-            std::unique_ptr<TalkerCachedStepGraph> previous;
-            if (cached_step_graph_ == nullptr || !cached_step_graph_->can_run(*weights_, required_capacity)) {
-                const int64_t old_generated_capacity = cached_step_graph_ == nullptr
-                    ? 0
-                    : std::max<int64_t>(1, cached_step_graph_->cache_steps() - prompt_steps);
-                const int64_t required_generated_capacity = std::max<int64_t>(1, required_capacity - prompt_steps);
-                const int64_t next_generated_capacity = std::min<int64_t>(
-                    max_new_tokens,
-                    std::max<int64_t>(
-                        required_generated_capacity,
-                        old_generated_capacity > 0 ? old_generated_capacity * 2 : kInitialGeneratedStepCacheFrames));
-                const auto build_start = Clock::now();
-                previous = std::move(cached_step_graph_);
-                cached_step_graph_ = std::make_unique<TalkerCachedStepGraph>(
-                    weights_,
-                    prompt_steps + next_generated_capacity);
-                cached_step_build_ms += engine::debug::elapsed_ms(build_start, Clock::now());
-                const auto import_start = Clock::now();
-                cached_step_graph_->import_prefill_state(prefill_output, cached_graph_has_state ? previous.get() : nullptr);
-                import_prefill_state_ms += engine::debug::elapsed_ms(import_start, Clock::now());
-                cached_graph_has_state = true;
-            }
             if (!cached_graph_has_state) {
+                const int64_t initial_capacity = std::min(largest_capacity, round_up_to_bucket(std::max(
+                    required_capacity,
+                    prompt_steps + std::min<int64_t>(max_new_tokens, kInitialGeneratedStepCacheFrames))));
+                if (cached_step_graph_ == nullptr || !cached_step_graph_->has_capacity(*weights_, initial_capacity)) {
+                    const auto build_start = Clock::now();
+                    cached_step_graph_.reset();
+                    cached_step_graph_ = std::make_unique<TalkerCachedStepGraph>(weights_, initial_capacity);
+                    cached_step_build_ms += engine::debug::elapsed_ms(build_start, Clock::now());
+                }
                 const auto import_start = Clock::now();
                 cached_step_graph_->import_prefill_state(prefill_output, nullptr);
                 import_prefill_state_ms += engine::debug::elapsed_ms(import_start, Clock::now());
                 cached_graph_has_state = true;
+            } else if (!cached_step_graph_->can_run(required_capacity)) {
+                const int64_t next_capacity = std::min(largest_capacity, round_up_to_bucket(
+                    std::max(required_capacity, 2 * cached_step_graph_->cache_steps())));
+                const auto build_start = Clock::now();
+                auto previous = std::move(cached_step_graph_);
+                cached_step_graph_ = std::make_unique<TalkerCachedStepGraph>(weights_, next_capacity);
+                cached_step_build_ms += engine::debug::elapsed_ms(build_start, Clock::now());
+                const auto import_start = Clock::now();
+                cached_step_graph_->import_prefill_state(prefill_output, previous.get());
+                import_prefill_state_ms += engine::debug::elapsed_ms(import_start, Clock::now());
             }
             cached_step_capacity = cached_step_graph_->cache_steps();
         };
@@ -2060,6 +2088,10 @@ public:
         return out;
     }
 
+    int64_t cached_step_capacity() const noexcept {
+        return cached_step_graph_ != nullptr ? cached_step_graph_->cache_steps() : 0;
+    }
+
     int64_t release_cached_step_graph() {
         const int64_t released_steps = cached_step_graph_ != nullptr ? cached_step_graph_->cache_steps() : 0;
         cached_step_graph_.reset();
@@ -2114,6 +2146,10 @@ Qwen3TalkerCodes Qwen3TalkerStepRuntime::generate(
     float repetition_penalty,
     const std::function<void(const std::vector<int32_t> &)> & on_frame) {
     return impl_->generate(prefill, options, repetition_penalty, on_frame);
+}
+
+int64_t Qwen3TalkerStepRuntime::cached_step_capacity() const noexcept {
+    return impl_->cached_step_capacity();
 }
 
 int64_t Qwen3TalkerStepRuntime::release_cached_step_graph() {

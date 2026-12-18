@@ -58,6 +58,8 @@ public:
         const Qwen3TTSGenerationOptions & options,
         float repetition_penalty = 1.05F,
         const std::function<void(const std::vector<int32_t> &)> & on_frame = {});
+    // Rows of the kept talker step graph's KV cache; 0 when none is kept.
+    int64_t cached_step_capacity() const noexcept;
     int64_t release_cached_step_graph();
 
 private:

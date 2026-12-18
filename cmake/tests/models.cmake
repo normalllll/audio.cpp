@@ -1472,6 +1472,13 @@ endif()
 # qwen3_tts
 if (qwen3_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(qwen3_tts_decoder_streaming_test tests/qwen3_tts/test_speech_decoder_streaming.cpp)
+    add_engine_test_target(qwen3_tts_seed_reproducibility_test tests/qwen3_tts/test_seed_reproducibility.cpp)
+    audiocpp_use_utf8_codepage(qwen3_tts_seed_reproducibility_test)
+    set(AUDIOCPP_QWEN3_TTS_BASE_MODEL "" CACHE FILEPATH "Qwen3-TTS Base GGUF for the qwen3_tts model tests")
+    if (AUDIOCPP_QWEN3_TTS_BASE_MODEL)
+        add_test(NAME qwen3_tts_seed_reproducibility_test
+            COMMAND qwen3_tts_seed_reproducibility_test --model "${AUDIOCPP_QWEN3_TTS_BASE_MODEL}")
+    endif()
 endif()
 
 # realtime_reuse
