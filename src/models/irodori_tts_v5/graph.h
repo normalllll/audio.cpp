@@ -6,6 +6,7 @@
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
 #include <ggml.h>
+#include <ggml-irodori.h>
 
 #include <cstddef>
 #include <memory>
@@ -70,6 +71,9 @@ public:
       *output = core::ensure_backend_addressable_layout(build_ctx, *output);
       ggml_set_output(output->tensor);
       ggml_build_forward_expand(graph_, output->tensor);
+    }
+    if (backend_type_ == core::BackendType::Cuda) {
+      ggml_irodori::require_f32(graph_);
     }
     gallocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
     if (gallocr_ == nullptr || !ggml_gallocr_reserve(gallocr_, graph_) ||

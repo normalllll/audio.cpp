@@ -8,6 +8,9 @@
 
 #include "ggml-cuda/allreduce.cuh"
 #include "ggml-cuda/common.cuh"
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#include "ggml-cuda/irodori.cuh"
+#endif
 #include "ggml-cuda/acc.cuh"
 #include "ggml-cuda/add-id.cuh"
 #include "ggml-cuda/arange.cuh"
@@ -2806,6 +2809,11 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32;
     bool use_mul_mat_f     = !ggml_is_quantized(src0->type)
         && src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32;
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    if (dst->op_params[ggml_irodori::tail] == ggml_irodori::tag) {
+        use_mul_mat_f = false;
+    }
+#endif
     const int device_cc = ggml_cuda_info().devices[ctx.device].cc;
     const bool use_nvfp4_f16_mmq = !split && src0->type == GGML_TYPE_NVFP4 && src1->type == GGML_TYPE_F16 &&
         dst->type == GGML_TYPE_F32 && blackwell_mma_available(device_cc) &&
@@ -3278,6 +3286,12 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
         case GGML_OP_LOG:
             ggml_cuda_op_log(ctx, dst);
             break;
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+        case GGML_OP_CUSTOM:
+            if (!ggml_irodori::handles(dst)) return false;
+            ggml_irodori::compute(ctx, dst);
+            break;
+#endif
         case GGML_OP_NONE:
         case GGML_OP_RESHAPE:
         case GGML_OP_VIEW:
@@ -6251,6 +6265,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
 #else
             return true;
 #endif // GGML_USE_MUSA
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+        case GGML_OP_CUSTOM:
+            return ggml_irodori::handles(op) &&
+                   ggml_cuda_info().devices[dev_ctx->device].cc >= GGML_CUDA_CC_VOLTA;
+#endif
         case GGML_OP_FLASH_ATTN_EXT:
             return ggml_cuda_flash_attn_ext_supported(dev_ctx->device, op);
         case GGML_OP_FLASH_ATTN_F16_HEAD40:

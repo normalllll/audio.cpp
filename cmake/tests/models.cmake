@@ -723,6 +723,10 @@ endif()
 
 # irodori_tts_v5
 if (irodori_tts_v5 IN_LIST AUDIOCPP_LINKED_MODELS)
+    if (ENGINE_ENABLE_CUDA)
+        add_engine_test(irodori_tts_v5_attention_test tests/irodori_tts_v5/test_attention.cpp)
+        set_tests_properties(irodori_tts_v5_attention_test PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
     add_engine_test(irodori_tts_v5_text_test tests/irodori_tts_v5/test_text.cpp)
     add_engine_test(irodori_tts_v5_duration_test tests/irodori_tts_v5/test_duration.cpp)
     add_engine_test(irodori_tts_v5_guidance_test tests/irodori_tts_v5/test_guidance.cpp)

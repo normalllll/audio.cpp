@@ -337,8 +337,57 @@ struct AdaLNOutput {
   core::TensorValue gate;
 };
 
+using ggml_irodori::Kernel;
+
+bool supports_fused_step(ggml_backend_t backend, const IrodoriV5Config &config, int64_t batch,
+                         int64_t frames, int64_t tokens) {
+  // Keep row and score offsets within the kernels' signed 32-bit indexing.
+  if (config.model_dim != 1280 || config.num_heads != 20 || batch < 1 || batch > 65535 ||
+      frames < 1 || tokens < frames || tokens > INT32_MAX / 5120 / batch ||
+      frames > INT32_MAX / 20 / batch / tokens) {
+    return false;
+  }
+  ggml_tensor probe{};
+  probe.op = GGML_OP_CUSTOM;
+  ggml_irodori::mark(&probe, Kernel::prepare);
+  return ggml_backend_supports_op(backend, &probe);
+}
+
+bool dense_float(ggml_tensor *tensor, int64_t count) {
+  return tensor && tensor->type == GGML_TYPE_F32 && ggml_is_contiguous(tensor) &&
+         ggml_nelements(tensor) == count;
+}
+
+template <size_t N>
+ggml_tensor *fused_node(ggml_context *ctx, Kernel kernel, ggml_tensor *(&inputs)[N],
+                        int64_t width, int64_t rows, int64_t channels, int64_t batch = 1, float eps = 0) {
+  auto invalid_backend = [](ggml_tensor *, int, int, void *) { GGML_ABORT("CUDA-only Irodori op"); };
+  auto *node = ggml_custom_4d(ctx, GGML_TYPE_F32, width, rows, channels, batch, inputs, N,
+                              invalid_backend, 1, nullptr);
+  ggml_irodori::mark(node, kernel, eps);
+  return node;
+}
+
+core::TensorValue residual(core::ModuleBuildContext &ctx, const core::TensorValue &x,
+                           const core::TensorValue &update, const core::TensorValue &gate, bool fuse) {
+  if (fuse && dense_float(gate.tensor, 1280) && dense_float(x.tensor, ggml_nelements(update.tensor)) &&
+      dense_float(update.tensor, ggml_nelements(x.tensor))) {
+    ggml_tensor *args[] = {x.tensor, update.tensor, gate.tensor};
+    return core::wrap_tensor(fused_node(ctx.ggml, Kernel::residual, args, 1280, x.shape.dims[1], x.shape.dims[0]),
+                             x.shape, GGML_TYPE_F32);
+  }
+  return core::wrap_tensor(ggml_add(ctx.ggml, x.tensor, ggml_mul(ctx.ggml, update.tensor, gate.tensor)),
+                           x.shape, GGML_TYPE_F32);
+}
+
 AdaLNOutput apply_adaln(core::ModuleBuildContext &ctx, const core::TensorValue &x, const AdaLNModulation &m,
-                        const IrodoriV5Config &config) {
+                        const IrodoriV5Config &config, bool fuse) {
+  if (fuse && dense_float(m.scale.tensor, 1280) && dense_float(m.shift.tensor, 1280) &&
+      dense_float(x.tensor, 1280 * x.shape.dims[0] * x.shape.dims[1])) {
+    ggml_tensor *args[] = {x.tensor, m.scale.tensor, m.shift.tensor};
+    auto *norm = fused_node(ctx.ggml, Kernel::norm, args, 1280, x.shape.dims[1], x.shape.dims[0], 1, config.norm_eps);
+    return {core::wrap_tensor(norm, x.shape, GGML_TYPE_F32), m.gate};
+  }
   auto hidden = modules::RMSNormModule({config.model_dim, config.norm_eps, false, false})
                     .build(ctx, x, {std::nullopt, std::nullopt});
   auto one_plus_scale =
@@ -389,12 +438,45 @@ LayerContextKV layer_context_kv(core::ModuleBuildContext &ctx,
 core::TensorValue joint_attention(core::ModuleBuildContext &ctx, const core::TensorValue &x,
                                   const core::TensorValue &attention_mask, const core::TensorValue &positions,
                                   const AttentionWeights &w, const IrodoriV5Config &config,
-                                  const LayerContextKV &context) {
+                                  const LayerContextKV &context, bool precise, bool fuse) {
   const int64_t dim = head_dim(config);
   const int64_t model_dim = config.model_dim;
   core::TensorValue q, k, v, gate;
   if (ctx.backend_type == core::BackendType::Cuda) {
     auto packed = modules::FastPackedProjection4Module({model_dim, 4 * model_dim}).build(ctx, x, w.qkvg);
+    const int64_t batch = x.shape.dims[0], frames = x.shape.dims[1], tokens = frames + context.k.shape.dims[1];
+    const int64_t context_size = (tokens - frames) * batch * model_dim;
+    if (fuse && dense_float(packed.tensor, batch * frames * 4 * model_dim) &&
+        packed.tensor->ne[1] == frames && packed.tensor->ne[2] == batch &&
+        dense_float(context.k.tensor, context_size) && context.k.tensor->ne[2] == tokens - frames &&
+        dense_float(context.v.tensor, context_size) && dense_float(w.q_norm.tensor, model_dim) &&
+        dense_float(w.k_norm.tensor, model_dim) && positions.tensor->type == GGML_TYPE_I32 &&
+        ggml_is_contiguous(positions.tensor) && ggml_nelements(positions.tensor) == frames &&
+        attention_mask.tensor->type == GGML_TYPE_F16 && ggml_is_contiguous(attention_mask.tensor) &&
+        ggml_nelements(attention_mask.tensor) == batch * frames * tokens) {
+      auto *cg = ctx.ggml;
+      ggml_tensor *args[] = {packed.tensor, context.k.tensor, context.v.tensor, w.q_norm.tensor,
+                             w.k_norm.tensor, positions.tensor};
+      auto *prep = fused_node(cg, Kernel::prepare, args, model_dim * (frames + 2 * tokens) * batch,
+                              1, 1, 1, config.norm_eps);
+      // Q and K are head-major; V is already transposed for the second FP32 GEMM.
+      const size_t row = dim * sizeof(float), stride = model_dim * sizeof(float);
+      auto *query = ggml_view_4d(cg, prep, dim, frames, config.num_heads, batch, row, frames * row, frames * stride, 0);
+      auto *key = ggml_view_4d(cg, prep, dim, tokens, config.num_heads, batch, row, tokens * row, tokens * stride,
+                               frames * stride * batch);
+      auto *value = ggml_view_4d(cg, prep, tokens, dim, config.num_heads, batch, tokens * sizeof(float), tokens * row,
+                                 tokens * stride, (frames + tokens) * stride * batch);
+      auto *scores = ggml_mul_mat(cg, key, query);
+      ggml_mul_mat_set_prec(scores, GGML_PREC_F32);
+      ggml_tensor *mask_args[] = {scores, attention_mask.tensor};
+      auto *prob = tokens <= 1024 ? fused_node(cg, Kernel::softmax, mask_args, tokens, frames, config.num_heads, batch)
+                                  : ggml_soft_max_ext(cg, scores, attention_mask.tensor, 0.125f, 0.0f);
+      auto *result = ggml_mul_mat(cg, value, prob);
+      ggml_mul_mat_set_prec(result, GGML_PREC_F32);
+      ggml_tensor *gate_args[] = {result, packed.tensor};
+      auto *gated = fused_node(cg, Kernel::gate, gate_args, model_dim, frames, batch);
+      return linear(ctx, core::wrap_tensor(gated, x.shape, GGML_TYPE_F32), w.wo, model_dim, model_dim, false);
+    }
     q = core::ensure_backend_addressable_layout(ctx, modules::SliceModule({2, 0, model_dim}).build(ctx, packed));
     k = core::ensure_backend_addressable_layout(ctx, modules::SliceModule({2, model_dim, model_dim}).build(ctx, packed));
     v = core::ensure_backend_addressable_layout(ctx,
@@ -419,7 +501,8 @@ core::TensorValue joint_attention(core::ModuleBuildContext &ctx, const core::Ten
   auto k_heads = modules::TransposeModule({{0, 2, 1, 3}, k.shape.rank}).build(ctx, k);
   auto v_heads = modules::TransposeModule({{0, 2, 1, 3}, v.shape.rank}).build(ctx, v);
   auto out = modules::ScaledDotProductAttentionModule(
-                 {dim, modules::ScaledDotProductAttentionLowering::FlashPreserveViews, GGML_PREC_F32,
+                 {dim, precise ? modules::ScaledDotProductAttentionLowering::Explicit
+                               : modules::ScaledDotProductAttentionLowering::FlashPreserveViews, GGML_PREC_F32,
                   modules::AttentionCausality::NonCausal})
                  .build(ctx, core::ensure_backend_addressable_layout(ctx, q_heads), k_heads, v_heads, attention_mask);
   out = core::reshape_tensor(ctx, core::ensure_backend_addressable_layout(ctx, out),
@@ -431,24 +514,28 @@ core::TensorValue joint_attention(core::ModuleBuildContext &ctx, const core::Ten
 core::TensorValue dit(core::ModuleBuildContext &ctx, const core::TensorValue &x_t,
                       const core::TensorValue &attention_mask, const core::TensorValue &positions,
                       const DiTWeights &weights, const IrodoriV5Config &config,
-                      const std::vector<LayerContextKV> &context, const std::vector<LayerModulation> &modulation) {
+                      const std::vector<LayerContextKV> &context, const std::vector<LayerModulation> &modulation,
+                      ggml_backend_t backend) {
   const int64_t dim = config.model_dim;
+  const bool precise = ctx.backend_type == core::BackendType::Cuda && !weights.blocks.empty() &&
+                       weights.blocks.front().attention.qkvg.weight.tensor->type == GGML_TYPE_F32;
+  const bool fuse = precise && supports_fused_step(backend, config, x_t.shape.dims[0], x_t.shape.dims[1],
+                                                   attention_mask.tensor->ne[0]);
   auto hidden = linear(ctx, x_t, weights.in_proj, config.latent_dim, dim, true);
   for (size_t layer = 0; layer < weights.blocks.size(); ++layer) {
     const auto &block = weights.blocks[layer];
-    auto attn_in = apply_adaln(ctx, hidden, modulation[layer].attention, config);
+    auto attn_in = apply_adaln(ctx, hidden, modulation[layer].attention, config, fuse);
     auto attn = joint_attention(ctx, attn_in.hidden, attention_mask, positions, block.attention, config,
-                                context[layer]);
-    hidden = core::wrap_tensor(
-        ggml_add(ctx.ggml, hidden.tensor, ggml_mul(ctx.ggml, attn.tensor, attn_in.gate.tensor)), hidden.shape,
-        GGML_TYPE_F32);
-    auto mlp_in = apply_adaln(ctx, hidden, modulation[layer].mlp, config);
-    auto gate = modules::SiluModule{}.build(ctx, linear(ctx, mlp_in.hidden, block.mlp_w1, dim, ffn_dim(config), false));
+                                context[layer], precise, fuse);
+    hidden = residual(ctx, hidden, attn, attn_in.gate, fuse);
+    auto mlp_in = apply_adaln(ctx, hidden, modulation[layer].mlp, config, fuse);
+    auto gate = linear(ctx, mlp_in.hidden, block.mlp_w1, dim, ffn_dim(config), false);
     auto up = linear(ctx, mlp_in.hidden, block.mlp_w3, dim, ffn_dim(config), false);
-    auto mlp = linear(ctx, modules::MulModule{}.build(ctx, gate, up), block.mlp_w2, ffn_dim(config), dim, false);
-    hidden = core::wrap_tensor(
-        ggml_add(ctx.ggml, hidden.tensor, ggml_mul(ctx.ggml, mlp.tensor, mlp_in.gate.tensor)), hidden.shape,
-        GGML_TYPE_F32);
+    auto activated = fuse
+        ? core::wrap_tensor(ggml_swiglu_split(ctx.ggml, gate.tensor, up.tensor), gate.shape, GGML_TYPE_F32)
+        : modules::MulModule{}.build(ctx, modules::SiluModule{}.build(ctx, gate), up);
+    auto mlp = linear(ctx, activated, block.mlp_w2, ffn_dim(config), dim, false);
+    hidden = residual(ctx, hidden, mlp, mlp_in.gate, fuse);
   }
   hidden = modules::RMSNormModule({dim, config.norm_eps, true, false}).build(ctx, hidden, {weights.out_norm, std::nullopt});
   return linear(ctx, hidden, weights.out_proj, dim, config.latent_dim, true);
@@ -730,7 +817,7 @@ public:
         }
         modulation_.push_back(selected);
       }
-      auto output = dit(ctx, x_t_, attention_mask_, positions_, owner.weights_, config, context, modulation_);
+      auto output = dit(ctx, x_t_, attention_mask_, positions_, owner.weights_, config, context, modulation_, owner.backend_);
       if (batch_ > 1) {
         output = guided_velocity(ctx, output, coefficients_);
       }
@@ -738,6 +825,9 @@ public:
       ggml_set_output(output_.tensor);
       graph_ = ggml_new_graph_custom(ctx_.get(), 262144, false);
       ggml_build_forward_expand(graph_, output_.tensor);
+      if (owner.backend_type_ == core::BackendType::Cuda) {
+        ggml_irodori::require_f32(graph_);
+      }
       io_buffer_ = ggml_backend_alloc_ctx_tensors(io_ctx_.get(), owner.backend_);
       if (io_buffer_ == nullptr) {
         throw std::runtime_error("failed to allocate the Irodori-TTS v5 step graph inputs");

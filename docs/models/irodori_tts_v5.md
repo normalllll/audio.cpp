@@ -220,6 +220,28 @@ one that leaves part of a saved module out, and one whose saved
 `duration_predictor.bracket_codes` table differs from the model's are
 rejected as invalid session options.
 
+## CUDA attention
+
+The v5 denoiser selects explicit FP32 attention for FP32 packed projection
+weights. On NVIDIA devices with compute capability 7.0 or higher, the
+1280-channel, 20-head layout can fuse normalization, partial RoPE, KV layout
+conversion, gating and residuals. The fused masked softmax handles up to
+1024 keys; longer sequences use the standard softmax. Other head layouts or
+unsupported devices use the explicit graph without the specialized kernels.
+The FP32 score and probability tensors require memory proportional to the
+product of query and key lengths. Use text chunking to bound peak memory.
+
+Only the v5 graphs opt out of the small FP32 matrix kernel that rounds its
+operands to TF32. For reproducible FP32 comparisons, set
+`NVIDIA_TF32_OVERRIDE=0` before initializing CUDA so cuBLAS also disables
+TF32. Lower-precision projection weights retain the existing attention path.
+
+The CUDA test `irodori_tts_v5_attention_test` compares masked probabilities
+with explicit ggml softmax across warp and tile boundaries. For end-to-end
+checks, hold checkpoint, adapter, text, seed, step count and chunking fixed
+and compare decoded PCM samples on the same GPU. Exclude model loading from
+latency measurements.
+
 ## Validation
 
 End-to-end outputs are compared with Python Irodori-TTS on the CPU backend,
