@@ -72,7 +72,43 @@ private:
     std::shared_ptr<const assets::TensorSource> source_;
 };
 
+void check_tiled_merge(const std::filesystem::path & root) {
+    // Full tiles, a partial tile, and enough work to take the parallel path.
+    constexpr int64_t rows = 129, cols = 515, rank = 16;
+    std::vector<float> weights(rows * cols), a(rank * cols), b(rows * rank);
+    for (size_t i = 0; i < weights.size(); ++i) weights[i] = float(i % 67) / 17.0F;
+    for (size_t i = 0; i < a.size(); ++i) a[i] = (float(i % 57) - 28.0F) / 31.0F;
+    for (size_t i = 0; i < b.size(); ++i) b[i] = (float(i % 23) - 11.0F) / 13.0F;
+    io::write_safetensors_file(root / "tiles.safetensors", {
+        {"weight", "F32", {rows, cols}, bytes(weights)}
+    });
+    const auto base = assets::open_tensor_source(root / "tiles.safetensors");
+    const assets::LowRankWeightUpdate delta{a, b, rank, cols, rows};
+    for (auto mode : {assets::WeightMergeMode::DeltaF32, assets::WeightMergeMode::RoundedBF16Delta}) {
+        const assets::WeightUpdate update{delta, 0.83F, mode};
+        const auto source = assets::make_weight_adapter_source(base, {{{"weight", update}}, {}});
+        auto expected = weights;
+        for (int64_t o = 0; o < rows; ++o) {
+            for (int64_t i = 0; i < cols; ++i) {
+                float product = 0.0F;
+                for (int64_t k = 0; k < rank; ++k) product += b[o * rank + k] * a[k * cols + i];
+                const float scaled = update.scale * product;
+                float & value = expected[o * cols + i];
+                if (mode == assets::WeightMergeMode::RoundedBF16Delta) {
+                    const float rounded = ggml_bf16_to_fp32(ggml_fp32_to_bf16(scaled));
+                    value = ggml_bf16_to_fp32(ggml_fp32_to_bf16(value + rounded));
+                } else {
+                    value += scaled;
+                }
+            }
+        }
+        require(source->require_f32("weight") == expected, "tiled merge differs from reference");
+        require(base->require_f32("weight") == weights, "tiled merge changed base");
+    }
+}
+
 void run(const std::filesystem::path & root) {
+    check_tiled_merge(root);
     std::vector<float> weights(64), a(64), b = {1.0F, 1.0F, -0.75F, 0.25F};
     for (size_t i = 0; i < weights.size(); ++i) {
         weights[i] = static_cast<float>(i) / 9.0F;

@@ -3,6 +3,7 @@
 #include "engine/framework/debug/profiler.h"
 #include "engine/framework/debug/trace.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -63,25 +64,32 @@ WeightMergeResult merged_f32_values(
     }
     const auto & delta = *low;
     if (update.merge_mode != WeightMergeMode::RankWiseF32) {
-        std::vector<float> product(values.size(), 0.0F);
+        // Keep only a tile of B*A per worker. Accumulate ranks in the same
+        // order and apply the scale only after the entire dot product.
+        constexpr int64_t tile = 256;
         #ifdef _OPENMP
         const int64_t merge_work_items = delta.out * delta.in * delta.r;
         #pragma omp parallel for if(merge_work_items >= kParallelLoraMergeWorkItems) schedule(static)
         #endif
         for (int64_t o = 0; o < delta.out; ++o) {
-            const int64_t row = o * delta.in;
-            for (int64_t k = 0; k < delta.r; ++k) {
-                const float b = delta.b[static_cast<size_t>(o * delta.r + k)];
-                const float * a = delta.a.data() + static_cast<size_t>(k * delta.in);
-                for (int64_t i = 0; i < delta.in; ++i) product[row + i] += b * a[i];
-            }
-            for (int64_t i = 0; i < delta.in; ++i) {
-                const float scaled = update.scale * product[row + i];
+            const auto * b = delta.b.data() + o * delta.r;
+            for (int64_t first = 0; first < delta.in; first += tile) {
+                const auto count = std::min(tile, delta.in - first);
+                float product[tile] = {};
+                for (int64_t k = 0; k < delta.r; ++k) {
+                    const auto * a = delta.a.data() + k * delta.in + first;
+                    const float factor = b[k];
+                    for (int64_t i = 0; i < count; ++i) product[i] += factor * a[i];
+                }
+                auto * row = values.data() + o * delta.in + first;
                 if (update.merge_mode == WeightMergeMode::RoundedBF16Delta) {
-                    const float rounded = ggml_bf16_to_fp32(ggml_fp32_to_bf16(scaled));
-                    values[row + i] = ggml_bf16_to_fp32(ggml_fp32_to_bf16(values[row + i] + rounded));
+                    for (int64_t i = 0; i < count; ++i) {
+                        const float scaled = update.scale * product[i];
+                        const float rounded = ggml_bf16_to_fp32(ggml_fp32_to_bf16(scaled));
+                        row[i] = ggml_bf16_to_fp32(ggml_fp32_to_bf16(row[i] + rounded));
+                    }
                 } else {
-                    values[row + i] += scaled;
+                    for (int64_t i = 0; i < count; ++i) row[i] += update.scale * product[i];
                 }
             }
         }
