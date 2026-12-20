@@ -741,7 +741,19 @@ runtime::TaskResult Qwen3TTSSession::synthesize(
         debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
         return result;
     }
-    if (assets_->config.variant == Qwen3TTSVariant::CustomVoice) {
+    const bool joint = runtime::find_option(request.options, {"semantic_reference"}).value_or("false") == "true";
+    if (joint) {
+        const auto speaker = runtime::find_option(request.options, {"voice_id"}).value_or("");
+        if (!assets_->adapter_speaker || !assets_->config.talker.speaker_id.count(speaker)) {
+            throw std::runtime_error("semantic reference requires the active adapter speaker");
+        }
+        if (!speech_encoder_) {
+            speech_encoder_ = std::make_unique<codecs::Qwen3SpeechTokenizerEncoderRuntime>(
+                assets_->speech_tokenizer_weights, voice_prompt_context_, speech_encoder_graph_arena_bytes_,
+                speech_encoder_weight_storage_type_, conv_weight_storage_type_, false);
+        }
+    }
+    if (assets_->config.variant == Qwen3TTSVariant::CustomVoice && !joint) {
         Qwen3TTSCustomVoicePromptBuilder prompt_builder(
             text_tokenizer_,
             assets_->config.talker.max_position_embeddings,
@@ -787,14 +799,13 @@ runtime::TaskResult Qwen3TTSSession::synthesize(
     if (!first_request.voice_clone.has_value()) {
         throw std::runtime_error("Qwen3 base TTS requires voice clone reference audio");
     }
-    if (speech_encoder_ == nullptr || speaker_encoder_ == nullptr) {
-        throw std::runtime_error("Qwen3 base TTS session is missing voice clone runtimes");
+    if (!speech_encoder_ || (!joint && !speaker_encoder_)) {
+        throw std::runtime_error("Qwen3 TTS session is missing voice clone runtimes");
     }
-    Qwen3TTSVoiceClonePromptBuilder prompt_builder(
-        text_tokenizer_,
-        *speech_encoder_,
-        *speaker_encoder_,
-        assets_->config.talker.max_position_embeddings);
+    const auto limit = assets_->config.talker.max_position_embeddings;
+    auto prompt_builder = joint
+        ? Qwen3TTSVoiceClonePromptBuilder(text_tokenizer_, *speech_encoder_, *assets_->adapter_speaker, limit)
+        : Qwen3TTSVoiceClonePromptBuilder(text_tokenizer_, *speech_encoder_, *speaker_encoder_, limit);
     double prompt_ms = 0.0;
     double prefill_ms = 0.0;
     double talker_ms = 0.0;
@@ -806,10 +817,31 @@ runtime::TaskResult Qwen3TTSSession::synthesize(
         Qwen3TTSRequest qwen_request = make_request(chunk_request);
         qwen_request.generation.control = control;
         const auto prompt_start = Clock::now();
-        const auto & voice_prompt = resolve_voice_prompt(*qwen_request.voice_clone, prompt_builder);
+        bool hit = false;
+        const auto & fixed = resolve_voice_prompt(*qwen_request.voice_clone, prompt_builder, hit);
+        std::optional<Qwen3VoiceClonePrompt> continued;
+        if (control && !control->previous_text.empty() && fixed.reference_codes) {
+            continued = fixed;
+            const auto previous = control->previous_audio
+                ? speech_encoder_->encode(*control->previous_audio) : control->previous_codes;
+            append_speech_codes(*continued->reference_codes, previous);
+            continued->reference_text_ids = text_tokenizer_.encode(text_tokenizer_.build_reference_prompt(
+                qwen_request.voice_clone->reference_text + " " + control->previous_text));
+        }
+        const auto & voice_prompt = continued ? *continued : fixed;
         prompt_ms += engine::debug::elapsed_ms(prompt_start, Clock::now());
         const auto prefill_start = Clock::now();
         const auto prefill = prompt_builder.build_prefill(qwen_request, voice_prompt);
+        if (control) {
+            control->reference_frames = prefill.reference_codes ? prefill.reference_codes->frames : 0;
+            control->reference_tokens = static_cast<int64_t>(prefill.reference_ids.size());
+            control->prompt_cache_hit = hit;
+        }
+        if (joint && (!prefill.icl_mode || !prefill.reference_codes || !prefill.reference_codes->frames ||
+                      prefill.reference_ids.empty() || !prefill.speaker_embedding ||
+                      prefill.speaker_embedding->values != assets_->adapter_speaker->values)) {
+            throw std::runtime_error("incomplete adapter ICL prompt");
+        }
         prefill_ms += engine::debug::elapsed_ms(prefill_start, Clock::now());
         if (stitch_decode_ && stream_frames == 0) {
             const auto talker_start = Clock::now();
@@ -848,7 +880,7 @@ runtime::TaskResult Qwen3TTSSession::synthesize(
 
 const Qwen3VoiceClonePrompt & Qwen3TTSSession::resolve_voice_prompt(
     const Qwen3VoiceCloneInput & input,
-    const Qwen3TTSVoiceClonePromptBuilder & prompt_builder) {
+    const Qwen3TTSVoiceClonePromptBuilder & prompt_builder, bool & hit) {
     const uint64_t sample_count = static_cast<uint64_t>(input.reference_audio.samples.size());
     const uint64_t sample_hash = hash_audio_samples(input.reference_audio);
     VoicePromptCacheKey key;
@@ -859,6 +891,7 @@ const Qwen3VoiceClonePrompt & Qwen3TTSSession::resolve_voice_prompt(
     key.sample_count = sample_count;
     key.sample_hash = sample_hash;
     if (auto * cached = voice_prompt_cache_.find(key)) {
+        hit = true;
         debug::trace_log_scalar("qwen3_tts.voice_prompt_cache.hit", 1);
         debug::trace_log_scalar("qwen3_tts.voice_prompt_cache.slots", static_cast<int64_t>(voice_prompt_cache_.capacity()));
         debug::trace_log_scalar("qwen3_tts.voice_prompt_cache.entries", static_cast<int64_t>(voice_prompt_cache_.size()));
@@ -907,7 +940,8 @@ Qwen3TTSRequest Qwen3TTSSession::make_request(const runtime::TaskRequest & reque
         out.language = *language;
     }
     out.generation = qwen3_tts_generation_options_from_request(request, assets_->config);
-    if (assets_->config.variant == Qwen3TTSVariant::Base) {
+    const bool joint = runtime::find_option(request.options, {"semantic_reference"}).value_or("false") == "true";
+    if (assets_->config.variant == Qwen3TTSVariant::Base || joint) {
         const runtime::AudioBuffer * reference_audio = nullptr;
         if (request.voice.has_value()
             && request.voice->speaker.has_value()
@@ -929,6 +963,9 @@ Qwen3TTSRequest Qwen3TTSSession::make_request(const runtime::TaskRequest & reque
                     request.options,
                     {"x_vector_only_mode"})) {
                 x_vector_only = runtime::parse_bool_option(*value, "x_vector_only_mode");
+            }
+            if (joint && (x_vector_only || voice_clone.reference_text.empty())) {
+                throw std::runtime_error("semantic reference requires an ICL transcript");
             }
             voice_clone.mode = x_vector_only
                 ? Qwen3VoiceCloneMode::SpeakerEmbeddingOnly

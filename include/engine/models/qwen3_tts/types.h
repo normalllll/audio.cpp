@@ -32,6 +32,13 @@ struct Qwen3TTSGenerationControl {
     std::mt19937 rng;
     // Position of the stream for the CUDA-compatible sampler.
     uint64_t sample_call_index = 0;
+    // Optional, bounded continuation local to one utterance. Never part of the fixed reference cache.
+    std::string previous_text;
+    codecs::Qwen3SpeechCodes previous_codes;
+    std::optional<runtime::AudioBuffer> previous_audio;
+    int64_t reference_frames = 0;
+    int64_t reference_tokens = 0;
+    bool prompt_cache_hit = false;
     // Called with the codes of each generated frame. An exception thrown here stops
     // generation and propagates out of run().
     std::function<void(const std::vector<int32_t> &)> on_frame;

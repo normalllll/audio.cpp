@@ -76,7 +76,7 @@ private:
         double & decoder_ms);
     const Qwen3VoiceClonePrompt & resolve_voice_prompt(
         const Qwen3VoiceCloneInput & input,
-        const Qwen3TTSVoiceClonePromptBuilder & prompt_builder);
+        const Qwen3TTSVoiceClonePromptBuilder & prompt_builder, bool & hit);
 
     runtime::TaskSpec task_;
     std::shared_ptr<const Qwen3TTSAssets> assets_;

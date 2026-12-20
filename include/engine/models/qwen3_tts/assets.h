@@ -86,6 +86,7 @@ struct Qwen3TTSAssets {
     Qwen3TTSConfig config;
     std::shared_ptr<const assets::TensorSource> model_weights;
     std::shared_ptr<const assets::TensorSource> speech_tokenizer_weights;
+    std::optional<Qwen3SpeakerEmbedding> adapter_speaker;
 };
 
 std::shared_ptr<const Qwen3TTSAssets> load_qwen3_tts_assets(const std::filesystem::path & model_path);

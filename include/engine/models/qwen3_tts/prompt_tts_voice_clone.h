@@ -25,13 +25,20 @@ public:
         const Qwen3TTSEcapaTdnnEncoderRuntime & speaker_encoder,
         int64_t text_token_limit);
 
+    Qwen3TTSVoiceClonePromptBuilder(
+        const Qwen3TextTokenizer & tokenizer,
+        const codecs::Qwen3SpeechTokenizerEncoderRuntime & speech_encoder,
+        const Qwen3SpeakerEmbedding & adapter_speaker,
+        int64_t text_token_limit);
+
     Qwen3VoiceClonePrompt build_voice_prompt(const Qwen3VoiceCloneInput & input) const;
     Qwen3TalkerPrefill build_prefill(const Qwen3TTSRequest & request, const Qwen3VoiceClonePrompt & prompt) const;
 
 private:
     const Qwen3TextTokenizer & tokenizer_;
     const codecs::Qwen3SpeechTokenizerEncoderRuntime & speech_encoder_;
-    const Qwen3TTSEcapaTdnnEncoderRuntime & speaker_encoder_;
+    const Qwen3TTSEcapaTdnnEncoderRuntime * speaker_encoder_ = nullptr;
+    const Qwen3SpeakerEmbedding * adapter_speaker_ = nullptr;
     int64_t text_token_limit_ = 0;
 };
 

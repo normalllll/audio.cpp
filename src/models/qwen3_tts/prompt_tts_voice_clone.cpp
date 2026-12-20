@@ -42,13 +42,24 @@ Qwen3TTSVoiceClonePromptBuilder::Qwen3TTSVoiceClonePromptBuilder(
     int64_t text_token_limit)
     : tokenizer_(tokenizer),
       speech_encoder_(speech_encoder),
-      speaker_encoder_(speaker_encoder),
+      speaker_encoder_(&speaker_encoder),
+      text_token_limit_(text_token_limit) {}
+
+Qwen3TTSVoiceClonePromptBuilder::Qwen3TTSVoiceClonePromptBuilder(
+    const Qwen3TextTokenizer & tokenizer,
+    const codecs::Qwen3SpeechTokenizerEncoderRuntime & speech_encoder,
+    const Qwen3SpeakerEmbedding & adapter_speaker,
+    int64_t text_token_limit)
+    : tokenizer_(tokenizer),
+      speech_encoder_(speech_encoder),
+      adapter_speaker_(&adapter_speaker),
       text_token_limit_(text_token_limit) {}
 
 Qwen3VoiceClonePrompt Qwen3TTSVoiceClonePromptBuilder::build_voice_prompt(const Qwen3VoiceCloneInput & input) const {
     Qwen3VoiceClonePrompt prompt;
     const auto reference_audio = prepare_qwen3_reference_audio(input.reference_audio);
-    prompt.speaker_embedding = speaker_encoder_.encode(reference_audio);
+    // ICL contributes codec frames and text only for an adapted voice.
+    prompt.speaker_embedding = adapter_speaker_ ? *adapter_speaker_ : speaker_encoder_->encode(reference_audio);
     prompt.icl_mode = input.mode == Qwen3VoiceCloneMode::Icl;
     if (prompt.icl_mode) {
         if (input.reference_text.empty()) {

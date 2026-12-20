@@ -203,6 +203,7 @@ std::shared_ptr<const Qwen3TTSAssets> apply_qwen3_tts_lora(
         std::copy(speaker.begin(), speaker.end(), embedding.begin() + id * talker.hidden_size);
         plan.replacements.emplace(name, engine::assets::WeightReplacement{
             {talker.vocab_size, talker.hidden_size}, std::move(embedding)});
+        adapted->adapter_speaker = Qwen3SpeakerEmbedding{speaker, talker.hidden_size};
         adapted->config.variant = Qwen3TTSVariant::CustomVoice;
         adapted->config.tts_model_type = "custom_voice";
         adapted->config.talker.speaker_id = talker.speaker_id;

@@ -1925,6 +1925,9 @@ public:
         const auto prompt_state_end = Clock::now();
         const auto & config = weights_->assets().config.talker;
         const int64_t prompt_steps = static_cast<int64_t>(state.prompt.size()) / config.hidden_size;
+        if (prompt_steps + max_new_tokens > config.max_position_embeddings) {
+            throw std::runtime_error("prompt and output exceed model context; split the text or shorten the reference");
+        }
         if (prompt_steps <= 0 || prompt_steps > prompt_capacity_) {
             throw std::runtime_error("Qwen3 talker prompt exceeds step runtime capacity");
         }
