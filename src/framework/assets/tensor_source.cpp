@@ -1,5 +1,6 @@
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/assets/gguf_metadata_cache.h"
+#include "engine/framework/assets/sidecar_directory.h"
 #include "engine/framework/assets/weight_adapter.h"
 #include "engine/framework/assets/torch_bin.h"
 #include "engine/framework/core/backend.h"
@@ -2005,7 +2006,7 @@ std::filesystem::path materialize_gguf_sidecars(const std::filesystem::path & pa
         std::to_string(static_cast<long long>(std::filesystem::last_write_time(canonical).time_since_epoch().count()));
     std::ostringstream fingerprint;
     fingerprint << std::hex << std::hash<std::string>{}(fingerprint_source);
-    const auto root = std::filesystem::temp_directory_path() / "audiocpp-gguf" / fingerprint.str();
+    const auto root = sidecar_directory() / fingerprint.str();
     std::filesystem::create_directories(root);
     for (const auto & [name, content] : sidecars) {
         const auto output_path = root / name;

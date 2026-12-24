@@ -432,8 +432,8 @@ SidecarPlan plan_sidecars(const std::filesystem::path & requested,
             continue;
         const auto materialized = engine::assets::materialize_gguf_sidecars(input.path);
         // ⚠ The names come from the GGUF, not from a walk of `materialized`. That
-        // directory is a cache keyed by path+size+mtime and shared between runs, so
-        // walking it would carry across anything that happened to be sitting in it.
+        // directory stays writable for as long as the process runs, so walking it would
+        // carry across anything that happened to be sitting in it.
         // The file is the authority on what the package contains.
         std::vector<engine::assets::GgufEmbeddedFile> carried;
         for (const auto & name : engine::assets::gguf_embedded_sidecar_names(input.path)) {
