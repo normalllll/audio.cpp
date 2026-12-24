@@ -345,25 +345,20 @@ public:
         }
     }
 
+    // Pooling statistics and reflect padding cover every frame of the graph, so a graph fits only features
+    // of exactly its own length.
     bool matches(const Qwen3TTSEcapaTdnnEncoderWeights & weights, int64_t frames, ggml_backend_t backend, int threads) const {
-        return weights_.get() == &weights && frames_ >= frames && backend_ == backend && compute_threads_ == std::max(1, threads);
+        return weights_.get() == &weights && frames_ == frames && backend_ == backend && compute_threads_ == std::max(1, threads);
     }
 
     std::vector<float> run(const audio::AudioTensor & features) {
         if (features.shape.size() != 3 || features.shape[0] != 1 || features.shape[1] != kFeatureDim) {
             throw std::runtime_error("Qwen3 speaker feature tensor has invalid shape");
         }
-        const int64_t valid_frames = features.shape[2];
-        if (valid_frames > frames_) {
-            throw std::runtime_error("Qwen3 speaker feature tensor exceeds graph capacity");
+        if (features.shape[2] != frames_ || features.values.size() != static_cast<size_t>(kFeatureDim * frames_)) {
+            throw std::runtime_error("Qwen3 speaker feature tensor does not match the graph length");
         }
-        std::vector<float> padded(static_cast<size_t>(kFeatureDim * frames_), 0.0F);
-        for (int64_t c = 0; c < kFeatureDim; ++c) {
-            for (int64_t t = 0; t < valid_frames; ++t) {
-                padded[static_cast<size_t>(c * frames_ + t)] = features.values[static_cast<size_t>(c * valid_frames + t)];
-            }
-        }
-        ggml_backend_tensor_set(input_, padded.data(), 0, padded.size() * sizeof(float));
+        ggml_backend_tensor_set(input_, features.values.data(), 0, features.values.size() * sizeof(float));
         core::set_backend_threads(backend_, compute_threads_);
         const ggml_status status = engine::core::compute_backend_graph(backend_, graph_);
         ggml_backend_synchronize(backend_);
