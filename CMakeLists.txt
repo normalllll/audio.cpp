@@ -182,6 +182,9 @@ endif()
 option(ENGINE_ENABLE_CPU_ALL_VARIANTS
     "Build CPU backends as dynamic libraries with per-ISA variants (for Docker/portable builds)"
     OFF)
+option(AUDIOCPP_SHARED_GGML
+    "Build ggml and its backends as dynamic libraries that several programs can share"
+    OFF)
 option(ENGINE_BUILD_EXAMPLES "Build example binaries" OFF)
 option(ENGINE_BUILD_TESTS "Build framework unit tests" OFF)
 option(ENGINE_BUILD_EXTENDED_TESTS "Build extended non-model tests and probes" OFF)
@@ -411,6 +414,11 @@ if (ENGINE_ENABLE_CPU_ALL_VARIANTS)
     # Ensure libraries in the same directory as the binary are found at runtime
     set(CMAKE_INSTALL_RPATH "\$ORIGIN")
     set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
+elseif (AUDIOCPP_SHARED_GGML)
+    set(BUILD_SHARED_LIBS ON CACHE BOOL "Build shared libraries" FORCE)
+    set(GGML_BACKEND_DL ON CACHE BOOL "Build backends as dynamic libraries" FORCE)
+    set(GGML_CPU_ALL_VARIANTS OFF CACHE BOOL "Build all CPU backend variants" FORCE)
+    set(GGML_NATIVE ${ENGINE_ENABLE_NATIVE_CPU} CACHE BOOL "Build ggml CPU kernels with native host ISA flags" FORCE)
 else()
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build shared libraries" FORCE)
     set(GGML_BACKEND_DL OFF CACHE BOOL "Build backends as dynamic libraries" FORCE)
